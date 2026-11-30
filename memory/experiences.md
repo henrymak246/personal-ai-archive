@@ -993,3 +993,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①firewalld 2.x 的 target 只能在 permanent 侧改；②reload 前必须核对 runtime 与 permanent 是否一致，否则会丢掉只在运行态存在的临时规则；③target ACCEPT 之后原有 rich rule 仍在但不影响放行，可原样保留便于回退；④不要用「端口连不上」直接判定防火墙——先 `ss -lntp` 看有没有进程监听，再判断是拒绝还是无服务（本次 3600/3900/8100 不通就是本机根本没有监听）。
 
 【适用场景】Linux 服务器端口连通性排障、firewalld 策略变更、需要在「白名单」与「全放行」之间可逆切换的场景。
+
+## 2026-11-30 SAP eDocument 波兰 KSeF（DRC Cloud Edition）：发送成功≠KSeF 受理成功，先查地址字段
+
+【背景】S/4HANA 2025 本地版（DS4）对接 DRC Cloud Edition 发波兰 KSeF 发票。此前 BTP Destination 401 与 DRC 回调 multipart/form-data 导致的 415 都已解决，11-26 起 SAP→DRC 全链路稳定返回 RECEIVED；但单据随后拉状态全部 REJECTED。
+
+【结论】KSeF 状态查询（GET_DRCC_STATUS / UPD_STAT）返回 code 450「Błąd weryfikacji semantyki dokumentu faktury」，details 指到 AdresL1 值为单个空格，违反 TZnakowy512（禁止首尾空格、连续空格）。根因是客户主数据地址为空——ADRC 里只有 COUNTRY=PL，STREET/HOUSE_NUM1/POST_CODE1/CITY1 全空；同一系统三个波兰客户地址全空。另有卖方公司地址的 STREET 字段被塞成整段地址、门牌/邮编/城市又重复拼接，生成连续空格，同样会触发 450。
+
+【教训】①DRC 返回 RECEIVED/DRCC_ACK 只代表 DRC 接收，KSeF 的业务校验在后续状态查询才出结果，必须主动拉 GET_DRCC_STATUS（或等 UPD_STAT）；②排错先看 STATUS_RES 的 code+details，本次 450 直接指到 XML 元素；③KSeF FA(3) 的 AdresL1 是 xs:token 语义，空串/单空格/连续空格都会拒，SAP 侧地址主数据必须“字段各就各位”（STREET 只放街道，门牌/邮编/城市分开），不能把整段地址塞进 STREET；④调试时从 EDOCUMENTFILE 按 FILE_TYPE=REQUEST/DRCC_RESP/KSEF_XML/STATUS_RES 导出原文，比看 cockpit 消息快。
+
+【附带】同一客户同一秒生成两条除 GUID 外完全相同的 eDocument（重复创建），而人工补建旧发票只生成一条——说明双创建只发生在正常过账（VF01）的同步钩子路径；下一步用 SAT 抓 CL_EDOCUMENT=>CREATE_EDOCUMENT 调用栈。处置时保留一条、取消空壳，避免将来重复发送到 KSeF。

@@ -982,3 +982,14 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【关键认识】ILM 规则本身不降空间；降空间靠归档 + 表重组 + 分区 + DAAG（数据老化）。IRMPOL 管的是“哪些行允许动、什么时候允许、到期怎么处置”，和“搬走多少数据”是两件事，售前不能把 ILM 当成空间收益来源。
 
 【复用建议】售前做归档，先交“前置准备包”（方案 + 核对表）而不是直接报价：方案写四门、四周、交付物与完成判据；核对表按门分工作表，状态只允许“待采集/进行中/已完成/阻塞/不适用”，每个“已完成”必须有事务码截图、导出文件或 SQL 结果。把客户要先拍板的三件事摆在最前面：直接归档 vs 先升级、普通文件系统/NFS vs ILM Store/WORM、QAS 旧数据归档保留 vs 评估销毁（QAS 是 PRD 副本，含真实个人数据，涉隐私合规）。
+
+
+## 2026-11-30 firewalld 2.0：--set-target 只能落 permanent，运行态要靠 reload 应用
+
+【背景】要在 SUSE 服务器上把 firewalld 的 public 区从白名单改为整机放行。直接执行 `firewall-cmd --set-target=ACCEPT` 报错「Option can be used only with --permanent」；加 `--permanent` 后查询仍是默认拒绝，因为这只写了永久配置，运行态未变。
+
+【做法】正确顺序：①`firewall-cmd --list-all` / `--permanent --list-all` 留快照，并 `cp -a /etc/firewalld` 备份；②`firewall-cmd --permanent --zone=public --set-target=ACCEPT`；③`firewall-cmd --reload` 把永久配置应用到运行态（reload 会按 permanent 重建运行规则，所以务必先确认 runtime 与 permanent 的差异已知且可接受）；④复核 `firewall-cmd --list-all` 显示 `target: ACCEPT`，zone 文件写成 `<zone target="ACCEPT">`（是 zone 元素的属性，不是独立的 `<target>` 子元素，别用 grep `<target>` 判断）；⑤用「本机在监听但原先被防火墙拒绝的端口」做前后对照，比看配置更可信。
+
+【教训】①firewalld 2.x 的 target 只能在 permanent 侧改；②reload 前必须核对 runtime 与 permanent 是否一致，否则会丢掉只在运行态存在的临时规则；③target ACCEPT 之后原有 rich rule 仍在但不影响放行，可原样保留便于回退；④不要用「端口连不上」直接判定防火墙——先 `ss -lntp` 看有没有进程监听，再判断是拒绝还是无服务（本次 3600/3900/8100 不通就是本机根本没有监听）。
+
+【适用场景】Linux 服务器端口连通性排障、firewalld 策略变更、需要在「白名单」与「全放行」之间可逆切换的场景。

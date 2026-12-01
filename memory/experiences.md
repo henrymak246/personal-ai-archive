@@ -1013,3 +1013,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①“数据零丢失”在报告里必须先定义再宣称，否则演练永远无法证明未来数据；②所有数字必须与演练报告/最终计划/就绪检查同源，避免三份文档口径互撞；③生成 docx 表格时表头行加 w:tblHeader、数据行加 w:cantSplit，否则导出 PDF 会出现半行跨页、表头丢失，PyMuPDF 逐页提取文本可快速校验；④结论页把四关切做成一张答复表，客户不用翻全文。
 
 【适用场景】系统迁移/上云类售前或交付报告、需要向客户正式答复可行性/数据安全/回退/窗口的项目。
+
+## 2026-12-01 HANA 容量画像：用 SYS 监控视图做一次只读“sizing 快照”
+
+【背景】用户要一份类似 SAP 标准 /SDF/HDB_SIZING 的 HANA 信息。标准报表是在 ABAP 端扫描数据字典做增长外推的“采购预估”，不便随时跑；更快的做法是直接读 HANA 监控视图，给出现状实测画像，两者用途分开说明。
+
+【做法】只用 SELECT 读 M_DATABASE、M_SERVICE_MEMORY、M_HEAP_MEMORY、M_CS_TABLES、M_RS_TABLES、M_RS_MEMORY、M_DISK_USAGE、M_BACKUP_CATALOG、M_INIFILE_CONTENTS，再配合 OS 的 nproc / free / df。关键口径：①OS 的 used 包含 HANA 预分配的堆，不能当真实需求，要同时给 M_SERVICE_MEMORY.TOTAL_MEMORY_USED_SIZE 与 OS available；②列存“内存”与“磁盘”不是一回事，磁盘还有未加载表、LOB、版本与碎片；③重启后大量列存表未加载是正常按需加载，报告要写明；④单看 TOP 表内存之外，还要给行存、字典/LOB 占比和加载状态。
+
+【教训】①这些监控视图在不同 HANA 版本列名会变：M_CS_TABLES 没有 DISK_SIZE（用 MEMORY_SIZE_IN_TOTAL / PERSISTENT_MEMORY_SIZE_IN_TOTAL，恢复库上前者可能为 0），M_RS_TABLES 没有 MEMORY_SIZE_IN_TOTAL/FIXED_PART_SIZE（用 ALLOCATED/USED_FIXED_PART_SIZE 与 VARIABLE 系列），M_BACKUP_CATALOG 没有 BACKUP_SIZE，M_DATABASE 可能没有 IS_SYSTEMDB；先查 SYS.VIEW_COLUMNS（不是 SYS.TABLE_COLUMNS）再写 SQL。②M_BACKUP_CATALOG 的起始时间就是恢复点，能反推“恢复后有没有新全备”；只有 1 份全备时要单独提示。③报告生成用 python-docx 时给表头加 w:tblHeader、给行加 w:cantSplit，可避免跨页半行和附录表头分离；导出 PDF 后用 PyMuPDF 逐页看文本边界与衔接。
+
+【适用场景】HANA 容量评估、迁移前基线、客户问“我们数据多大/内存够不够”、需要快速给出与标准 sizing 同维度的现状报告。

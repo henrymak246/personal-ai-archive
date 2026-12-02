@@ -1044,3 +1044,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①“代码里设了字体”不等于“文档里生效”，OOXML 的主题字体优先级高于普通字体设置；②改字体后必须重新导 PDF 并核对页数、目录页码、右侧溢出与文本重叠，字体变宽会改变分页；③“语调更专业”的修改要落到标题和正文两层：删掉“为什么需要这份说明”“四句话结论”这类口语标题，改成“编制目的”“结论摘要”，正文去掉“能不能/走通/练习场/全绿/坑”等表述，但不能动任何数字和结论；④最终验收用机器检查（字体名、颜色、目录页码、溢出/重叠、关键断言计数），不要只看 Word 截图。
 
 【适用场景】python-docx 生成正式客户文档、基于 WPS/Word 模板改字体、需要统一标题视觉与书面语体的报告改版。
+
+## 2026-12-02 SAP PCE（SAP 托管 AWS）退云：备份交付渠道与自建 SFTP 接收端
+
+【背景】客户要退出 SAP PCE，系统跑在 SAP 控制的 AWS 账号里，需要把 HANA 备份和系统副本拉回本地。SAP for Me 里只有 Private Cloud Workspace → Backup Status，没有自助下载；备份存储与账号都在 SAP 控制面，客户无法直接访问。
+
+【做法】交付渠道只有四类，需与 ECS 在 SR 里确认：①客户自备 SFTP，SAP 主动外推（出向 TCP 22，SAP 侧对白名单地址数量有限制）；②客户对象存储（S3/OSS），SAP 按 bucket policy 写入；③服务项 INFRA_1.8.12 Premium Backup，把每月最后一个周日的备份复制到客户自己的 AWS/Azure/GCP 账号（仅 HANA 数据+日志）；④云内 restore/refresh 成新系统后再导出。密钥方向容易搞反：SAP 生成客户端密钥对，只把公钥交给客户装到 SFTP 的 AuthorizedKeysFile；客户把服务器主机密钥指纹（ED25519 SHA256）回给 SAP 做校验。自建 SFTP 要点：专用 nologin 系统用户 + Match 块 ChrootDirectory + ForceCommand internal-sftp + 独立 AuthorizedKeysFile；chroot 根目录必须 root 属主且不可写，可写子目录单独给用户；SELinux 把 chroot 与可写目录标成 ssh_home_t；密码认证只作临时过渡，公钥到位后关掉；防火墙按 SAP 出向 IP 收紧。
+
+【教训】①PCE 备份没有“下载链接”可申请，先定交付方式再搭环境；②SR 里填的是主机、端口、用户名、目标目录、服务器主机密钥指纹，不要填密码；③容量要先核对（全备+日志+保留份数），本例用 LVM 合并 MBR 两个分区绕开 2TiB 单分区上限；④退云交付物不止备份：还要 catalog/manifest/校验和、HANA 版本与加密 root key、应用层导出方式（SWPM 同构系统复制或 /usr/sap+/sapmnt 导出）；⑤接收端验证要内外网各测一遍并比对 MD5，再用多点探测确认公网可达。
+
+【适用场景】SAP PCE/RISE 退云、跨账号备份交付、自建 SFTP 作为 SAP 备份落点。

@@ -1074,3 +1074,14 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】跨组织链路故障先定位“哪一侧的出向”，再谈配置；对方报错里夹带的无关警告不要带着一起查，否则会把排障引到错误方向。
 
 【适用场景】SAP 托管环境与客户自建服务之间的出向白名单、跨组织 SFTP/API 接入排障。
+
+
+## 2026-12-03 广药 DEV 角色加事务码（SAP 角色表直改 + 该内核 SELECT INTO 数值型会中止）
+
+【背景】开发机 client 101 的角色 ZGPC_FI_SJ 缺事务码 XD01（创建客户）：角色菜单里没有入口、授权表里没有 S_TCODE 与客户主数据对象的创建权限。注意与“用户生效值”区分开——该用户经其它角色（ZGPC_CONSUL 等）其实早就有 XD01 的生效授权，缺的是角色本身。
+
+【做法】①快照先行：改前导出角色全部表（AGR_1250/1251/HIER/HIERT/TCODES/1016、UST10S/UST12、用户 UST04）与生效值；②ABAP 直改角色：AGR_HIER 加菜单行（object_id=该角色 MAX+1、parent 00000001、report/tcode=XD01、含 1/E 双语 AGR_HIERT）、AGR_TCODES 加行、AGR_1250/1251 加对象与字段值（S_TCODE、F_KNA1_GRP/GEN/APP/BUK、V_KNA1_VKO/BRG 的 ACTVT=01，组织字段 *），MODIFIED='U' NEU='O'；③用 PRGN_GEN_PROFILES_FOR_ROLES（IV_USERCOMPARE 先空后 X）重新生成参数文件，AGR_1016 GENERATED=X；④三层终验：角色行/菜单、UST12(生成参数文件)含新值且并集零丢失、SUSR_USER_AUTH_FOR_OBJ_GET 生效值全命中。
+
+【教训】①这台 DEV 内核有个怪行为：`SELECT SINGLE <非INT列> FROM ... INTO <TYPE i>` 运行期直接中止，报文本是内核级的 "The compiler returns a warning that must be acted on"（T100 查不到），而 `SELECT COUNT(*) INTO TYPE i`、`SELECT ... INTO 与列同类型变量` 都正常；把目标变量按 DDIC 字段类型声明（如 agr_hier-object_id NUMC8、agr_1251-counter NUMC6、agr_1251-auth CHAR12）后一次通过。②定位这类“无日志中止”用追加模式的标记文件最快：每阶段前后各写一行到 /tmp 日志，最后一条标记就是出事语句。③RZL_SUBMIT 对运行时中止只回 rc=3 加误导文本，对语法错误才回 "Syntax error in program..."；RPY_PROGRAM_INSERT 重名必 XI 001，每次换新程序名。④角色表直改后必须重新生成参数文件+用户比较，否则 UST12/USRBF2 不会变；改完提醒用户把全部旧会话退出重登（本例 4 个会话，最早挂了一整天）。
+
+【适用场景】SAP PFCG 角色批量加事务码/授权对象的自动化、ABAP 经 RFC 直改角色表、老内核 ABAP 运行时怪错的排查。

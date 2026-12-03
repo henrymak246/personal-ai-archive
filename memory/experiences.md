@@ -1064,3 +1064,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①全量替换语义的角色分配接口是最大的坑，必须“读全部→加一条→整体回写”；②只改用户主表角色分配再“重登”不一定生效，权限缓冲要一并处理；③专用角色 + 前后快照 + 多维终验，才能在事后证明“原权限零丢失”；④传输的门禁放在导入之前，而不是导完再核对——半成品一旦进了下游，回退成本远高于等一天。
 
 【适用场景】SAP 日常运维工单自动化（OA 工单巡检）、权限最小化授予、CTS/TMS 请求导入前的准入检查。
+
+## 2026-12-03 “SAP 连不上我们的 SFTP”的排障顺序：先确认是哪一侧的出向被拦
+
+【背景】SAP 托管环境（PCE/ECS）测试连接客户自建 SFTP 时超时。对方日志里同时出现 `ssh_config: Unsupported option "rhostsrsaauthentication/rsaauthentication"` 两条警告，容易误以为配置文件有问题。
+
+【做法】①忽略 ssh_config 的 Unsupported option 警告——老版 OpenSSH 7.4 对已移除配置项的提示，不影响连接；②让 SAP 给出失败方向与原文：本次为“outbound rules have not been configured”，即 SAP 侧出向未放行，需按其模板提“Allowlist Hyperscaler LB access: OUTBOUND to EXTERNAL destination”类工单；③我方先自证：多点探测 TCP 连通、内外网主机密钥指纹一致、内外部上传下载校验和一致，把证据一并回给对方；④回复只给 Host/Port/Username/Target directory/服务器主机密钥指纹，不填密码，密码仅作公钥到位前的临时过渡。
+
+【教训】跨组织链路故障先定位“哪一侧的出向”，再谈配置；对方报错里夹带的无关警告不要带着一起查，否则会把排障引到错误方向。
+
+【适用场景】SAP 托管环境与客户自建服务之间的出向白名单、跨组织 SFTP/API 接入排障。

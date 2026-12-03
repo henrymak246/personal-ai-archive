@@ -1085,3 +1085,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①这台 DEV 内核有个怪行为：`SELECT SINGLE <非INT列> FROM ... INTO <TYPE i>` 运行期直接中止，报文本是内核级的 "The compiler returns a warning that must be acted on"（T100 查不到），而 `SELECT COUNT(*) INTO TYPE i`、`SELECT ... INTO 与列同类型变量` 都正常；把目标变量按 DDIC 字段类型声明（如 agr_hier-object_id NUMC8、agr_1251-counter NUMC6、agr_1251-auth CHAR12）后一次通过。②定位这类“无日志中止”用追加模式的标记文件最快：每阶段前后各写一行到 /tmp 日志，最后一条标记就是出事语句。③RZL_SUBMIT 对运行时中止只回 rc=3 加误导文本，对语法错误才回 "Syntax error in program..."；RPY_PROGRAM_INSERT 重名必 XI 001，每次换新程序名。④角色表直改后必须重新生成参数文件+用户比较，否则 UST12/USRBF2 不会变；改完提醒用户把全部旧会话退出重登（本例 4 个会话，最早挂了一整天）。
 
 【适用场景】SAP PFCG 角色批量加事务码/授权对象的自动化、ABAP 经 RFC 直改角色表、老内核 ABAP 运行时怪错的排查。
+
+## 2026-12-04 SAP 应用节点校时：NTP 服务器按源地址设白名单时，用可达的管理网关 NTP 源兜底
+
+【背景】新 SAP 生产环境切换前检查发现应用节点 chronyd 未启用，只有不可达的公网 pool；同环境数据库节点已用客户 NTP（10.146.6.4/.5）同步。按“与数据库节点同款”配置后仍不同步。
+
+【做法】①先按同款落地：写 /etc/chrony.d/90-gpc-ntp.conf + 经业务网关的 /32 路由（运行时 + 接口路由文件持久化）；②实测发现应用源 ping/NTP 请求全部超时、traceroute 无响应，而同刻数据库源正常拿到 stratum 4 ⇒ 判定 NTP 服务器对源地址做了 ACL；③用 python 在节点上直接发 48 字节 NTP 请求（首字节 0x1B）批量探测候选源，发现管理网关 192.168.239.254 本身应答 stratum 4；④把管理网关设为主源（prefer），客户 NTP 保留为备用（放行后自动可用），停用公网 pool；⑤验证以 chronyc tracking（Reference/Stratum/Leap status）+ timedatectl（System clock synchronized: yes）为准，本例三节点偏移 µs 级；⑥持久化：/32 路由写入 ifroute-<网卡>，chronyd enable。
+
+【教训】①“能 ping 通网关”不等于“能到目标 NTP”，NTP 服务器常按源地址白名单放行；②探测 NTP 用真正的 NTP 报文比 ping 可靠——设备可能只屏蔽 ICMP 或只对特定源应答；③跨网段 NTP 不可达时，管理网网关常自带 stratum 4 NTP，可作过渡源；④配置里保留客户源作备用，客户放行后无需再改配置；⑤chronyd active ≠ 已校时，必须看 Leap status Normal 与 System clock synchronized: yes；⑥改前备份路由/chrony 配置，保留回滚路径。
+
+【适用场景】系统复制/环境切换前的 NTP 校时、客户网络 ACL 导致 NTP 源不可达、chrony 多源主备配置。

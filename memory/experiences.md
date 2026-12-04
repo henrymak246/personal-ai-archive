@@ -1095,3 +1095,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①“能 ping 通网关”不等于“能到目标 NTP”，NTP 服务器常按源地址白名单放行；②探测 NTP 用真正的 NTP 报文比 ping 可靠——设备可能只屏蔽 ICMP 或只对特定源应答；③跨网段 NTP 不可达时，管理网网关常自带 stratum 4 NTP，可作过渡源；④配置里保留客户源作备用，客户放行后无需再改配置；⑤chronyd active ≠ 已校时，必须看 Leap status Normal 与 System clock synchronized: yes；⑥改前备份路由/chrony 配置，保留回滚路径。
 
 【适用场景】系统复制/环境切换前的 NTP 校时、客户网络 ACL 导致 NTP 源不可达、chrony 多源主备配置。
+
+## 2026-12-04 用 AGR_* 表直建 SAP 角色：漏建 AGR_FLAGS 会导致生成参数文件报「角色类型未确定」
+
+【背景】客户 DEV/QAS 需按申请单新建一个只含五个事务码（SE37/VL01N/VL09/MIGO/QA11）的专用测试角色并建测试账号。按既有配方直接 INSERT AGR_DEFINE/AGR_TEXTS/AGR_HIER/AGR_HIERT/AGR_TCODES/AGR_1250/AGR_1251 后调用 PRGN_GEN_PROFILES_FOR_ROLES，返回错误消息号 431「Type of role ZXXX is undetermined」，AGR_1016 无记录。
+
+【做法】①排查：读现存同类角色的 AGR_DEFINE 与 AGR_FLAGS 做对比，发现新建角色缺 AGR_FLAGS 全部五行；②补插 AGR_FLAGS（COLL_AGR、DEVCLASS、MASTER_LAN='1'、RESP_USER、FORCE_MIX；老系统列名是 FLAG_TYPE/FLAG_VALUE 而非新版本的 FLAG/VALUE），填 CREATE/CHANGE 用户与时间戳；③重新生成参数文件即成功（AGR_1016 GENERATED=X，UST10S 行数与值行一致）；④再建账号（BAPI_USER_CREATE1 + BAPI_USER_ACTGROUPS_ASSIGN），按惯例清 USRBF2/USRBF3，终验用 SUSR_USER_AUTH_FOR_OBJ_GET 核对 S_TCODE 五码全生效。
+
+【教训】①PFCG 角色不只是“定义+菜单+授权值”三张表，AGR_FLAGS 里承载角色类型等属性，缺了 PRGN 无法判断单角色/复合角色；②生成报“类型未确定”先对比同系统正常角色的 AGR_FLAGS，而不是去改 AGR_DEFINE-ATTRIBUTES；③从蓝本角色复制授权值时要注意数据里可能有带引号的空格值（如 `' '`），生成 ABAP 字符串字面量时会把行拆断，报看似莫名其妙的 `"'|'" is not valid`——先清洗再生成；④蓝本若无 S_DEVELOP，SE37 等开发事务码要另补 S_DEVELOP（显式授权 ACTVT/OBJTYPE/OBJNAME/DEVCLASS/P_GROUP）；⑤测试账号建完密码验证时，RFC_PING 报“No RFC authorization for function module RFCPING”其实是登录已成功、只是角色没有 S_RFC——要按错误文本区分“认证失败”与“授权不足”。
+
+【适用场景】SAP 角色自动化创建（AGR_* 直插）、PRGN_GEN_PROFILES_FOR_ROLES 报类型未确定、从蓝本角色克隆授权值、测试账号建号与生效值终验。

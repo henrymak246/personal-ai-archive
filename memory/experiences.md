@@ -1145,3 +1145,14 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①"80% dump" 先看 dump 点函数组，别按头部请求 FM 补权；连接复位阶段的 SYSU 缺权常见且风险极低。②补权后必须验证"旧 S_RFC 值集合 ⊆ 新值集合"且缓冲清零。③死事务码清理属功能对象变更，要走正式传输（DEV SE93→QAS→PRD）或经明确授权的表级快照清理，不能顺手删。
 
 【适用场景】SAP ST22 批量 dump 归因、RFC 用户最小授权、迁移后对象丢失甄别、死事务码处置。
+
+
+## 2026-12-08 迁移切换后旧生产库回退保留期体检：HANA 还会全绿，但全备/日志/带外管理要分开核
+
+【背景】SAP 生产整库迁移到新环境后，旧生产按回退要求保留只读观察期（本次计划不少于 14 天）。用户要求检查旧 HANA 状态并收集 IPMI 登录信息。实际状态：旧库仍持续运行 167 天、双机 7 服务全 GREEN、系统复制 SYNC/ACTIVE、Pacemaker 集群资源全启动；业务连接为 0（应用已停、网络隔离），因此旧库不再被写入。
+
+【做法】①先区分「应用已停」与「数据库仍运行」：看 OS uptime、sapcontrol GetProcessList、M_DATABASES、SR 状态与连接数；不要因迁移完成就假设旧库已关。②备份要分三类看：数据全备（切换前终版后通常停止，属预期）、日志备份（HANA 仍运行则必须继续，近 24 小时条数与失败数可快速核对）、backint/NetBackup 侧配置（bp.conf）。本次数据全备最后一份正好是切换前终版，日志备份仍每几分钟成功。③带外管理信息优先从 Pacemaker 原始 CIB（cibadmin -Q 或 /var/lib/pacemaker/cib/cib.xml）读取 stonith 资源的 ipaddr/userid/passwd——老版本 crmsh 在 configure show 里显示明文，新版本会把 passwd 遮蔽成星号，一律以原始 CIB 为准。④在节点上用本地 IPMI（ipmitool -I open）读 lan print/user list/fru/dmidecode 拿 BMC IP、MAC、账号列表、机型与序列号；再用 lanplus 对两台 BMC 各做一次 chassis power status 验证登录，不要盲试口令（服务器 BMC 有失败锁定）。⑤BMC 管理网段的可达性是独立问题：本次它只在管理网跳板侧可达，从新生产网段不通，本机也不通；灾备节点重装/远程虚拟光驱前必须先确认从哪台跳板能到 BMC，并在需要时申请放通。
+
+【教训】①回退保留期旧库的「全绿」不代表可以关机或当空闲机，先确认回退窗口关闭、拆除系统复制再动。②修改 IPMI 口令必须同步修改 Pacemaker stonith 资源并清理资源失败计数，否则 fence 失效。③旧机型（Lenovo x3850 X6/IMM2）远程控制台依赖老式 Java，重装前先验证浏览器/Java，不要等到切换窗口才发现虚拟光驱打不开。④公开档案只记方法与结论，不写地址、账号和口令。
+
+【适用场景】SAP 生产迁移后的旧系统回退保留、HANA 与 SR 状态核查、IPMI/BMC 信息采集、灾备节点重装前评估。

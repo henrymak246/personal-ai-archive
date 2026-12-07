@@ -1135,3 +1135,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①"迁移后权限丢了"的指控要先做数据举证：角色分配起始日期、全库授权值扫描、同角色其他权限是否仍在；②AGR_1251 的 FIELD 列值是 TCD（S_TCODE 的数字字段名），按 TCODE 过滤会得到 0 行、误判"没人有这个权限"；③RFC_READ_TABLE 的多个 OPTIONS 行需要用 AND 连成一条（或不写 AND 会解析报错 rc=3），字段名不存在则报 rc=5；④除角色外还要查手工参数文件（USR10 独立档案 + UST12 授权值）——老系统里常见 2012 年代手工档案直接挂事务码，不在 AGR_1251 里；⑤给用户补权前先确认程序是否有额外的 AUTHORITY-CHECK，避免"给了 S_TCODE 仍报错"。
 
 【适用场景】SAP 系统迁移后权限类投诉甄别、S_TCODE 生效值核对、最小专用角色创建与全量合并赋权、PFCG 直插表建角色。
+
+## 2026-12-07 SAP ST22 分析：RFC_NO_AUTHORITY 常卡在 FUGR SYSU；死事务码用三层举证
+
+【背景】S/4HANA 生产迁移后分析 ST22，7 天 344 条，80% 是 RFC_NO_AUTHORITY。dump 点不在报障的业务 RFC 函数，而在连接复位清理阶段的 SYSTEM_RESET_RFC_SERVER（SAPLSYSU/FUGR SYSU）。迁移前后每天量级不变，属老问题。
+
+【做法】①ST22 数据库层：SAP_BASIS 754 的 SNAP 是 16 列瘦表，SEQNO=000 为头、001+ 为原始段；错误 ID/程序/异常要从 FLIST 按 id(2)+len(3) 解码，FLIST 需成对读（RFC_READ_TABLE 单行 512 字符限制）且不能 strip；SNAP_ADT 可能为空。②按用户/主机/日聚合，先分迁移前后。③RFC_NO_AUTHORITY 要看 dump 位置的函数组：连接复位阶段调用 FUGR SYSU，RFC 用户角色只授权业务 FUGR 时会在这里缺权；补 S_RFC RFC_NAME=SYSU/ACTVT=16（SYSU 只有 SYSTEM_RESET_RFC_SERVER/CONNECTION 两个 FM，授权面极小）。④角色直改：AGR_1251 加一行（COUNTER 取该角色 max+1，AUTH 沿用该对象已有授权块，NODE 沿用 RFC_NAME 节点）→ PRGN_GEN_PROFILES_FOR_ROLES(IV_USERCOMPARE=X) → BAPI_USER_PROFILES_ASSIGN 全量合并 → 清 USRBF2/USRBF3 → SUSR_USER_AUTH_FOR_OBJ_GET 验 SYSU 生效且旧值全保留。⑤事务码指向的程序是否存在：TADIR/TRDIR/E071 三层查；三套系统全为 0 ⇒ 从未存在，不是迁移丢失；E071 可证明当年传输只带 TRAN 未带 PROG。E071 同对象多名时注意 SAPK* 记录不代表程序存在。⑥远程只读核查：TMS 目的地 TMSADM@... 通常只允许 TMS 函数组，调 RFC_READ_TABLE 返回 NOT_AUTHORIZED(RC=5)，而 RFC_PING 能通 ⇒ 不是网络问题。
+
+【教训】①"80% dump" 先看 dump 点函数组，别按头部请求 FM 补权；连接复位阶段的 SYSU 缺权常见且风险极低。②补权后必须验证"旧 S_RFC 值集合 ⊆ 新值集合"且缓冲清零。③死事务码清理属功能对象变更，要走正式传输（DEV SE93→QAS→PRD）或经明确授权的表级快照清理，不能顺手删。
+
+【适用场景】SAP ST22 批量 dump 归因、RFC 用户最小授权、迁移后对象丢失甄别、死事务码处置。

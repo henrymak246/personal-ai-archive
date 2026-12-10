@@ -1156,3 +1156,13 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】①回退保留期旧库的「全绿」不代表可以关机或当空闲机，先确认回退窗口关闭、拆除系统复制再动。②修改 IPMI 口令必须同步修改 Pacemaker stonith 资源并清理资源失败计数，否则 fence 失效。③旧机型（Lenovo x3850 X6/IMM2）远程控制台依赖老式 Java，重装前先验证浏览器/Java，不要等到切换窗口才发现虚拟光驱打不开。④公开档案只记方法与结论，不写地址、账号和口令。
 
 【适用场景】SAP 生产迁移后的旧系统回退保留、HANA 与 SR 状态核查、IPMI/BMC 信息采集、灾备节点重装前评估。
+
+## 2026-12-10 SAP 远程客户端复制（SCCR）中断重跑后权限全空：被“表未变化”优化器跳过
+
+【背景】某 QAS 客户端用 SCCR 从生产客户端远程刷新（Profile SAP_ALL）。第一轮删除阶段把用户/权限相关表清空后，只复制了一部分表就中断（进程侧实例停机重启，流程随后被判中止）。约两分钟后用完全相同配置重跑第二轮，跑完显示 FINISHED，但用户登录后毫无权限。检查发现：用户主记录、参数文件、角色定义都在，但用户→角色、用户→参数文件、角色授权值、参数文件授权值、用户授权值、地址等表全为 0 行，参数文件授权值只有应有一部分。
+
+【做法】①先读 SCCR 持久化元数据：CCTABWORKLIST 按 TSTAMP 分两轮、按 PROCESS（DELETE/COPY）看 TABLE_RESULT、RECORDS_PROCESSED、TABLE_SKIPPED_UNCHANGED；CCTABRESULTS 看总表数/行数与跳过统计；CCCFLOWV2 看流程状态与运行时长。②SCCR 时间戳是 UTC，作业日志/表统计是本地时区，先换算再对齐，否则会把两轮时间对错。③用 TBTCO 找 STCTM_* 作业，确认第二轮的起止与 18 小时运行时长和流程记录一致。④用 M_TABLE_STATISTICS 的 LAST_MODIFY_TIME/UPDATE_COUNT/DELETE_COUNT 还原每张表“何时被删、何时被复制”。⑤读 CL_SCCR_* 源码证实判定逻辑：远程复制表走 CL_SCCR_TABLE_RFC_INSERT，优化器 CL_SCCR_OPTIMIZER_V2/CCTABWL_INFO 以“历史同 copy_mode+源客户端+源 RFC 目的地、已 FINISHED 且非跳过工单的 LAST_UPDATE 最大值”为基线，max(目标表本地最后修改, 源表最后修改快照) ≤ 基线即判“未变化”，直接 set_table_skipped_as_unchanged，**从不检查目标表有没有内容**。
+
+【教训】①第一轮中止时已经 FINISHED 的 DELETE 记录会留在基线里；第二轮看到的本地最后修改时间正是第一轮删除时刻，源表又更老 ⇒ 这些“只删了、从未复制”的表被全部跳过。中止的客户端复制会用它自己的半成品污染下一次重跑，SCCR 不会自我修复。②判断“复制完成”不能只看流程状态 FINISHED，要看目标表行数与源端对照；TABLE_SKIPPED_UNCHANGED='X' 且 RECORDS_PROCESSED=0 是典型信号。③修复不要在同一 RFC 目的地直接重跑：基线查询仍会匹配到历史 DELETE 记录，大概率再次跳过。做法是新建一个参数完全相同的目的地别名（SM59 复制），让基线匹配不到任何历史运行，再用 SAP_USER 这类只含用户主数据+权限参数文件的 Profile 重跑；分钟级可完成。全量 SAP_ALL 也可用新别名重跑，但耗时 18–20 小时。④不要手工 INSERT 权限表。⑤复制会覆盖目标端 USR02（含 SAP*），动手前确认源端 SAP* 未锁、口令可用，或其他管理员账号可登录。⑥少量表会复制成功：源端持续更新的表（快照时间晚于基线）和源端 LAST_MODIFY_TIME 为空的表（无法判“未变化”）——这恰好解释了“为什么只有这两张表有数据”，也是机制判断的佐证。⑦复制后按表逐一对照源端行数，再走 SU01/SUIM 与用户重登验证；用户缓冲表会在登录时自动重建。
+
+【适用场景】SAP 客户端复制（SCCR，本地/远程）刷新后的权限缺失排查、客户端复制中断后的重跑、CCTABWORKLIST/CCTABRESULTS 取证、SAP 表未变化优化器行为分析。

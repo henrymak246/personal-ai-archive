@@ -1194,3 +1194,14 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【教训】修复客户端复制后的权限缺失，第一选择不一定是“新建目的地”；先看该 Profile 是否有被污染的 FINISHED 基线——没有就直接在原目的地重跑对应 Profile，代价最小。老建议“必须换目的地”只适用于重跑同一个（已有污染基线的）Profile 的场景。
 
 【适用场景】SAP SCCR 客户端复制中断后的权限修复、SCCR Profile 选择、复制后 SAP* 与口令副作用处理、授权表对账验收。
+
+
+## 2026-12-11 HANA 跨版本恢复后地址读取必 dump（SQL 468）：先查 SYS.STATEMENT_HINTS 里的过期 hint
+
+【背景】某 S/4HANA 系统由旧版 HANA（2.00.075）的备份恢复/系统复制到 HANA 2.00.089（SPS08）后，所有地址读取（ADR2/ADR3/ADR6 的 /* FDA READ */ SELECT）触发 DBSQL_SQL_ERROR dump，HANA 报 SQL 468 “Hint is not found”。起初按“应用内核 781 与 HANA 089 属非官方组合”判断，把内核升到 7.93 PL402、HANA client 升到 2.30.32 后仍复现；关闭 FDA 协议参数（rsdb/supports_fda_prot=0、dbs/hdb/supports_fda_prot=0）也无效。最终查明：SYS.STATEMENT_HINTS 共 150 条，其中 64 条 HINT_STRING/SYSTEM_HINT_STRING 引用了 DEV_HEX_INDEX_LOOKUP / DEV_HEX_POST_FILTER 且 IS_ENABLED='TRUE'，而新版本 SYS.HINTS 中这组 hint 已不存在（0 行）。这些 statement hint 是历史遗留的持久化优化对象，随备份恢复被原样带入新版本；优化器一旦匹配到对应 SQL 哈希，解析 hint 失败即报 468。
+
+【教训】①SQL 468 属于数据库端“持久化 statement hint 与目标版本 hint 集合不一致”的升级兼容问题，不在 ABAP 内核或客户端层；换内核、换 DBSL、关参数都不会解决，先查 SYS.STATEMENT_HINTS 再谈版本组合。②statement hint 按语句哈希匹配，表现常是“某类业务画面必 dump、其他正常”（本例所有读地址的动作），容易被误判成程序 bug。③修复只禁用引用已消失 hint 的条目，不要整表清理；其余 statement hint 可能仍在稳定执行计划。④生产操作前先只读核对指纹（statement hint 总数/引用数、SYS.HINTS 对应条数），确认租户 SYSTEM 具 OPTIMIZER ADMIN，再在低峰窗口执行并保留审计快照（哈希、启用状态、最后操作用户、语句前缀）；DISABLE 会淘汰相关计划缓存，要预留回退与冒烟方案。⑤跨版本恢复/升级演练应把“statement hints 与 SYS.HINTS 的一致性检查”列入验收清单。
+
+【复用建议】HANA 恢复或升级后出现固定 SQL 报 hint 错误，先跑：
+SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRING LIKE '%关键词%' OR SYSTEM_HINT_STRING LIKE '%关键词%');
+再对照 SYS.HINTS 是否存在同名 hint；确认 stale 后逐条执行 ALTER SYSTEM DISABLE STATEMENT HINT FOR STATEMENT HASH '<hash>'（可逆：ALTER SYSTEM ENABLE ...）。验证口径：直接调用触发 SQL 的 SAP 功能（如 SE37 调地址读取 FM）返回行数与业务表一致、SNAP dump 计数零新增、M_SQL_PLAN_CACHE 能看到该语句在修复后真实执行。全程不删除任何 statement hint，不做整表清理。

@@ -1239,3 +1239,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 【教训】①冻结/锁定与密码重置是两类动作：重置只改口令，冻结要设置管理员锁并保留角色以便随时解冻复核。②系统返回的成功消息要与表级状态双验（UFLAG/ISLOCKED），BAPI 消息只是第一层。③附件常是关键信息载体（账号清单/事务码截图），表单空白不等于需求空白；下载前先区分「预览页」与「文件流」。④跨多环境+无参照人+高风险配置权限的批量建号单，正确处置是留待办列明缺口，不猜测建号。
 
 【适用场景】SAP 离职账号冻结、OA 附件取证、批量顾问账号申请的分诊。
+
+## 2026-12-11 SAP 客户端复制补表后号码范围全量对齐 + 号码缓冲复核（SM56/SE37 烧号）
+
+【背景】远程客户端复制补齐几百张业务表后，业务保存物料报「已经存在改变的指针标识」，另有采购凭证与文档库的重复键 dump。根因不是配置或权限：从源客户端复制了依赖号码范围的数据表（变更指针表、成本对象表、采购凭证表、办公对象表、地址表等），但目标客户端 NRIV 的编号水平仍是旧值，发号 ≤ 已复制数据中的最大键 → INSERT 撞键；而部分号码对象带缓冲（TNRO.BUFFER='X'），只改 NRIV 数据库值，应用服务器共享内存里的旧号块仍会继续发旧号。
+
+【做法】
+1. 目标与源各导出 NRIV 全量，按 key=(OBJECT, SUBOBJECT, NRRANGENR, TOYEAR) 逐条比较；把目标落后于源的 key 用 UPDATE 只升不降地对齐到源当前值（先做全表备份）。本次两万行级 NRIV 中约 300 个 key、87 个对象落后。
+2. DB 对齐只解决「无缓冲对象」与「新块起点」。带缓冲对象必须查 SM56：SM56 → 菜单 Goto → Entries → 过滤 Client（其余留空）→ 列出该客户端当前全部活跃缓冲条目。
+3. 判断危险：比较缓冲的 current（最后发出的号）与对应数据表的 MAX(键)。current 小于等于数据 MAX ⇒ 下一步发号必撞；current 已超过数据 MAX 才安全。同时注意缓冲块顶可能小于刚对齐后的 NRIV（旧块未耗尽），这不危险——块用尽后会重新读 NRIV。
+4. 刷新缓冲：SE37 调 NUMBER_GET_NEXT，填 OBJECT / NRRANGE / TOYEAR / QUANTITY=10000（大数量强制从 NRIV 重新预留新块），结果屏 NUMBER 即新发出的号，随即 NRIV 也前进到新块顶。实测 NUMBER_RANGE_RESET_BUFFER、NUMBER_RANGE_UPDATE_CLOSE 都刷不掉 AS 共享内存缓冲；SM56 菜单也没有删除缓冲功能。
+5. 终验：NRIV 的 NRLEVEL、缓冲 current/块顶、数据表 MAX 三者关系；再查 SNAP 新增 dump 为 0。
+
+【教训】
+1. 复制含号码范围对象的表，复制后必须做两件事：①NRIV 全量对齐（只升不降）；②SM56 复核活跃缓冲并烧掉低于数据 MAX 的块。少任一步都会在业务保存时踩重复键。
+2. NRLEVEL 是「已用到的水平/块顶」，不是「下一个号」；缓冲块顶小于 NRIV 属正常。真正的风险指标是缓冲 current 与数据表 MAX 的大小关系。
+3. 报错文本会误导：撞键后程序常用残留的 sy-msgid 以 TYPE 'X' 重抛，业务看到的是「配置无效/已经存在改变的指针标识」等无关消息。看 dump 里的插入键值才能实锤（如尝试插入的凭证号、指针 ID）。
+4. 号码对象与表要成对核查：变更指针→ALE_CP/BDCP2、成本对象→COKEY、采购凭证→EINKBELEG/EKKO/EKPO、SAPoffice→SO_OBJ_RAW/SO_OBJ_FOL/SO_OBJ_USR/SOOD、地址→ADRNR/ADRC/ADRVP、应用日志→APPL_LOG、归档→KALK、函数日志→ZFUNC_LOG。
+5. 对齐只升不降是安全侧：浪费一些号可接受，绝不能降（会立即撞键）。烧号同样只前进，事后无需回退。
+
+【适用场景】SCC/SCC9N 等客户端复制补表后出现的重复键、B2 050、DBSQL_DUPLICATE_KEY_ERROR、号码冲突类问题；任何 SAP 系统 NRIV 水平与业务表最大键不一致的排查。

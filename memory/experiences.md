@@ -1229,3 +1229,13 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 【做法】①先实查：账号持有角色（AGR_USERS）、角色内容（AGR_1251）、生效值（SUSR_USER_AUTH_FOR_OBJ_GET），确认原角色只有公司对象且仅该账号持有。②公司代码清单先逐码到 T001 核对存在性（19/19 通过）；图片里的公司名称与 T001 文本不一致不影响授权（以代码为准）。③新建专用角色：S_TABU_NAM=ACTVT '03' + 16 张表；自定义公司对象=19 个代码；五表 + AGR_FLAGS 五类 + PRGN 生成参数文件。④BAPI_USER_ACTGROUPS_ASSIGN 全量合并赋值（原角色+新角色），清 USRBF2/USRBF3。⑤终验按集合精确比对：生效 S_TABU_NAM 的 TABLE 集合与需求表清单一致（无缺无多余）、公司对象生效值恰为 19 码（原 9 码 ⊆ 新 19 码，零丢失）、原角色行数未变、S_TCODE 未受影响。
 
 【教训】①同一需求里的不同维度要落到不同授权对象，不能硬塞进一个对象：S_TABU_NAM 只能管「哪张表」，管不了「哪个公司」，公司维度要靠自定义/标准公司对象（AUTHORITY-CHECK 由被调用的程序发起）。②用户给的表清单可能有重复项（本次 17 条实为 16 张表），去重后再建模。③S_TABU_NAM 是按表名对象；若实际通道是 RFC_READ_TABLE/SE16，运行时往往还查表分组对象 S_TABU_DIS——上线前应确认实际调用路径，必要时再按 TDDAT 分组补。④「按图授权」先落成结构化清单并与主数据表核对，再动手；终端生效值用集合比对（缺/多余都要报），比逐条看日志可靠。⑤不动原角色、只加新角色：回退=摘角色，且原接口场景的批准范围不被静默放宽。
+
+## 2026-12-11 冻结离职账号=管理员锁；OA 附件真下载走 remotedownload 接口
+
+【背景】OA 巡检收到「冻结某离职员工 SAP 账号」的权限单；另一张新增用户单的账号清单只在附件 xlsx 里，表单账号栏空白。
+
+【做法】①SAP 账号冻结（不是删除）：调用 BAPI_USER_LOCK（BAPI_USER_UNLOCK 的反向），返回 S 245；终验读 USR02 UFLAG 0→64，BAPI_USER_GET_DETAIL 的 ISLOCKED-LOCAL_LOCK=L（管理员锁），GLOB_LOCK/WRNG_LOGON/NO_USER_PW 仍 U。角色与参数文件零改动，回退=BAPI_USER_UNLOCK。注意 BAPI_USER_GET_DETAIL 的 LOGONDATA 结构没有 USERNAME/UFLAG 字段（按字段名取会 rc=20），锁状态以 ISLOCKED + USR02 为准。②OA（蓝凌系云 OA）附件：/api/file/preview?type=download&fileId=... 只返回 JSON，previewLink 是 SPA 查看页；真正下载是详情页点下载图标触发的 GET /api/file/remotedownload/<fileId>/upload/true?source=form&fieldId=...&sourceRefId=<requestId>&module=workflow&authModule=workflow&customParam=<encoded>&secondEmpId=<uid>，带登录 cookie 直接请求即得原始文件（Content-Type 为对应 Office MIME）。无头浏览器 setDownloadBehavior 常见 inProgress→canceled，抓 URL 改由脚本 GET 更稳。③附件账号清单核对后发现：10 个账号跨开发/测试/配置/生产四个环境，含后台配置与号码段修改权限，且未指定参照人 → 按审慎规则留待办并列缺口，不建号不回复。
+
+【教训】①冻结/锁定与密码重置是两类动作：重置只改口令，冻结要设置管理员锁并保留角色以便随时解冻复核。②系统返回的成功消息要与表级状态双验（UFLAG/ISLOCKED），BAPI 消息只是第一层。③附件常是关键信息载体（账号清单/事务码截图），表单空白不等于需求空白；下载前先区分「预览页」与「文件流」。④跨多环境+无参照人+高风险配置权限的批量建号单，正确处置是留待办列明缺口，不猜测建号。
+
+【适用场景】SAP 离职账号冻结、OA 附件取证、批量顾问账号申请的分诊。

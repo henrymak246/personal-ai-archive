@@ -1205,3 +1205,11 @@ DEV 在数据库主机改址后按 ASCS→D00 顺序启动。最终验收采用�
 【复用建议】HANA 恢复或升级后出现固定 SQL 报 hint 错误，先跑：
 SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRING LIKE '%关键词%' OR SYSTEM_HINT_STRING LIKE '%关键词%');
 再对照 SYS.HINTS 是否存在同名 hint；确认 stale 后逐条执行 ALTER SYSTEM DISABLE STATEMENT HINT FOR STATEMENT HASH '<hash>'（可逆：ALTER SYSTEM ENABLE ...）。验证口径：直接调用触发 SQL 的 SAP 功能（如 SE37 调地址读取 FM）返回行数与业务表一致、SNAP dump 计数零新增、M_SQL_PLAN_CACHE 能看到该语句在修复后真实执行。全程不删除任何 statement hint，不做整表清理。
+
+## 2026-12-11 给账号增加自定义授权对象权限：对象存在≠有专用小角色，DEV 缺就按 QAS 同结构新建
+
+【背景】需求是给某账号同时在其 DEV、QAS 客户端增加自定义授权对象（工厂级 WERKS 类）的权限。排查发现：授权对象本身在两套系统都存在，但 QAS 有一个先前建的纯授权专用角色（单对象、WERKS='*'，已生成参数文件、20+ 持有者），DEV 没有同名角色，携带该对象的只有几个通用宽角色（WERKS='*' 或固定单值）——直接挂宽角色会带入大量无关权限。
+
+【做法】①按对象反查角色：AGR_1251 以 OBJECT 为条件列出所有携带该对象的角色，再逐个看字段值，判断有没有可复用的小角色。②Dev 无小角色则镜像 QAS 新建：直插 AGR_DEFINE + AGR_TEXTS（SPRAS 1/E 两行）+ AGR_1250（对象行）+ AGR_1251（字段值行）+ AGR_FLAGS 五类（COLL_AGR/DEVCLASS/MASTER_LAN=1/RESP_USER/FORCE_MIX），COMMIT 后调 PRGN_GEN_PROFILES_FOR_ROLES 生成参数文件；验证 AGR_1016 出现新档案名、UST10S 计数 1。③赋值：BAPI_USER_ACTGROUPS_ASSIGN 是**全量替换**，先读 AGR_USERS 现有角色，再带“原角色+新角色”完整清单重赋，保留原起止日期、新角色 当日→99991231；BAPI_TRANSACTION_COMMIT WAIT=X。④清用户缓冲（删 USRBF2/USRBF3）。⑤终验：AGR_USERS 双角色在、UST04 新旧参数文件都在、SUSR_USER_AUTH_FOR_OBJ_GET 该对象返回目标值、原 S_TCODE 清单零丢失。
+
+【教训】①“权限对象存在”不等于“已有可单独授予的小角色”，通用角色往往顺带覆盖该对象，新建专用角色反而更干净、便于以后传输对齐。②RFC_READ_TABLE 在某些系统上多行 OPTIONS 会报 rc=3「parsing a dynamic entry」，结构核对要用单行条件逐表查。③AGR_1250 的字段是 COUNTER/DELETED/ATEXT/NODE/VARIANT/MODIFIED/COPIED/NEU/MANDT/OBJECT/AGR_NAME/AUTH（没有 FIELD/MODIFIER，那是 AGR_1251 的字段）；AGR_DEFINE 的建人字段是 CREATE_USR 不是 CREATE_UNAME。④角色生成后档案名（T-xx 前缀）由系统分配，不能预设，赋值后从 AGR_1016 读实际值再核对 UST04。⑤BAPI 全量替换式赋值必须先读后写；只加一条会掉光原角色。

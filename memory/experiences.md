@@ -1259,3 +1259,29 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 5. 对齐只升不降是安全侧：浪费一些号可接受，绝不能降（会立即撞键）。烧号同样只前进，事后无需回退。
 
 【适用场景】SCC/SCC9N 等客户端复制补表后出现的重复键、B2 050、DBSQL_DUPLICATE_KEY_ERROR、号码冲突类问题；任何 SAP 系统 NRIV 水平与业务表最大键不一致的排查。
+
+## 2026-12-13 S/4HANA 测试系统应用层 CI 安装收尾：SAPinst 非阻塞报错、调度停用、内核 781→793 与 HANA Client/IGS 升级
+
+【背景】基于生产库备份恢复出的租户，用 SWPM/SAPinst 安装 S/4HANA 2020 应用层（ASCS + 中央实例）。CI 安装到 92% 弹 Error「Immediate start not currently possible. Run report RS_SDM_CREATE_USER again manually.」，79% 环节 DDIC 口令校验反复失败（备份来自生产，口令已被生产侧改过）。安装完成后按测试机要求收尾：默认 client 切到业务客户端、停用继承自生产的后台调度、内核从 7.81 升到 7.93（含 HANA Client 2.30 与 IGS 7.40），并核对整套验证口径。
+
+【做法】
+1. SAPinst 一律逐屏核对、停在 Parameter Summary 等用户确认再执行。92% 的 RS_SDM_CREATE_USER 报错点 Ok 后继续到 100% 成功，属非阻塞遗留（同版本另一系统同为该现象，安装后从未补跑）；进度页标题短暂空白不代表卡死，看百分比。结束确认 sapinst 进程退出、4237 端口释放。
+2. 恢复库的 DDIC 口令与安装输入不一致时，最直接修复是改租户库 USR02：从同版本同补丁系统复制该用户 PWDSALTEDHASH（同算法同迭代），同步 CODVN='H'、PWDSTATE=254、清 PWDLOCKDATE，改完立即用 startrfc 登录验证；改前留回滚 SQL。SAPinst 侧反复重试口令校验没有意义（库里的哈希就是错的）。
+3. 默认 client：DEFAULT.PFL 加 login/system_client=<业务客户端>，sappfpar 回读生效值确认。
+4. 停调度：DEFAULT.PFL 设 rdisp/btctime=0 + 实例 profile rdisp/wp_no_btc=1；停机窗口内把 TBTCO 里 STATUS='S'（已释放待启动）的继承作业批量转 'Z'，否则参数生效前的窗口仍可能拉起生产作业。重启后用 SM37/表核对「自启动以来已启动作业数」，除系统生成器作业外应为 0。
+5. 内核升级（停机约 4 分钟）：
+   - SAPEXE/SAPEXEDB 解包到中心目录 ct_run 的新目录。注意新 SAPEXE 不含 IGS 可执行、icmbnd 与 zipper：从对应版本 igsexe SAR 解出 15 个 IGS 文件放进新目录；icmbnd 拷入并保持 root:sapsys 4750；IGS helper SAR 改名 IGSHELPER.SAR 放入（ICM 解包 ITS 时要找它）。
+   - HANA Client 用自带 hdbinst --batch --path=<ct_run>/hdbclient 安装；hdbclient.lst 必须用新客户端自带的那份（2.30 把 rtt/* 挪到 deprecated/rtt/*，沿用旧清单 sapcpe 会报缺文件），逐行验证清单内文件存在再交给 sapcpe。
+   - 停两个实例 → mv 旧 ct_run 目录改名保留（回退用）→ 新目录改名就位 → sapcpe 按各实例 profile 的 Execute 行分发 → 把 15 个 IGS 文件手工铺到实例 exe（instance.lst 不含 IGS，SAP 安装时也是手工放）→ 起 ASCS 再起 CI。
+6. 验证口径：sapcontrol GetVersionInfo 双实例=793 PL402；R3trans -d release 793 rc=0；dev_w0 里 DBHDBSLIB 793.02 且 SQLDBC 从实例 hdbclient 加载到 2.30.032；dev_disp dw_xml/dw_xtc 按 7930 加载；startrfc 分别登录 000 与业务 client；dev_w0/dev_disp 无 ERROR；IGS 三进程在跑；关键端口监听。dev_icm 若只有 /tmp/.sapstream 告警属无害。
+7. 回退：停实例、两个目录名换回、sapcpe 重新分发、重启即可（旧内核与旧 client 都保留在旧目录里）。
+
+【教训】
+1. 远端批量脚本不要在有 set -e 的 shell 里用 `grep -c` 做等待计数——计数为 0 时返回码 1 会让脚本直接退出，出现「停了实例、换了目录、第二个实例没起」的半程状态。等待循环要 `|| true`。
+2. 内核升级的隐藏依赖是 IGS/icmbnd/zipper/IGSHELPER：新 SAPEXE 不带、sapcpe 也不分发 IGS，漏了表现为 ICM 起不来或 IGS 仍是旧版；这几样要手工补 ct_run 与实例 exe。
+3. HANA Client 升级以新包自带清单为准，别沿用旧 hdbclient.lst；换大版本时目录布局会变（顶层 rtt → deprecated/rtt），清单与文件必须逐行对上。
+4. 停继承来的调度要「参数 + 数据」双管：只改 btctime 会在改参数到重启之间留窗口；只清 TBTCO 不设 btctime 重启后又会拉起。
+5. 跨系统复制口令哈希可行的前提是同算法同迭代且无系统级 pepper，复制后必须用一次真实登录（RFC/GUI）验证，不能只看字段值。
+6. SAPinst 的 92% 报错与 79% 口令校验失败这两类都属「可先绕过、事后确认」的环节，但每次都要在安装日志与最终检查清单中留记录，避免与真正的失败混淆。
+
+【适用场景】SAPinst/SWPM 基于备份恢复租户安装 S/4HANA 测试系统（QAS/沙箱）、恢复库口令与安装输入不一致、SAP 内核 7.8x→7.9x 与 HANA Client/IGS 升级、停用系统复制继承的后台调度作业。

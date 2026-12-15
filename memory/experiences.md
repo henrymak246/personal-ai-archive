@@ -1384,3 +1384,22 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 4. 每环境每账号都留一份 UST04 / 事务码差集 / 组织级对象逐项比对结果，便于后续审计与回退。
 
 【适用场景】SAP 用户批量复制 / 参照建号 / 权限迁移验收；任何“按某人复刻权限”的需求。
+
+## 2026-12-15 远程重装老服务器操作系统：IPMI/KVM 键盘注入与重启复验
+
+【背景】把一台 EOL 服务器（原数据库备机）从旧 SLES 重装为新的 SLES for SAP，全程远程（无现场人员），通过带外管理（IPMI SOL + 厂商 HTML5 远程控制台）操作。
+
+【做法】
+1. 先留旧系统媒体盘分区不格式化，重装时用旧系统自带内核 kexec 直接加载 install ISO 内核+initrd 进安装器，经 VNC/SSH 完成 YaST 安装。
+2. 装后网络（bond/MTU/默认路由）、/etc/hosts、文件系统挂载全部用 UUID 写 fstab；配置完整备份。
+3. 装后配置完成先做一次“普通重启”，测量停机时间（POST 约 6 分钟 + 启动约 90 秒），确认不靠临时内核参数也能自动恢复 SSH/网络/挂载。
+4. 用 headless Chrome + CDP 操作厂商 HTML5 KVM 页面键盘。遇到修饰键卡死：CDP 合成键盘事件 location 恒为 0，页面 JS 的 keyup 处理因此跳过修饰键释放，Shift 一直按住（后续输入变大写/符号错乱）。解法：在页面上下文 `Runtime.evaluate` 派发 `KeyboardEvent('keyup',{key:'Shift',code:'ShiftLeft',keyCode:16,which:16,location:1,bubbles:true})` 到 window，触发页面的释放路径。
+5. 远程控制台 canvas 截图可能比真实画面滞后数秒：批量输入后至少等 2–3 秒再截图核对，不要看到“少字”就补打（会打重）。
+
+【教训】
+1. 带外 KVM 的“画面冻结/卡死”经常是画面滞后或抓图时序问题，先用串口 SOL 日志确认系统真实状态，再下结论。
+2. 临时在 GRUB 编辑界面加 debug 内核参数只对本次启动生效、不落盘；复验必须再走一次无参数普通重启。
+3. 大容量盘刚 mkfs.xfs 后 df 显示 1–2% 已用是元数据开销，不是有文件。
+4. 涉及生产备库的重装，攻击面控制为“只动待重装那台”，其余在线节点全程只读。
+
+【适用场景】远程通过 IPMI/IMM/iDRAC 给老旧服务器重装系统；自动化操作 HTML5 远程控制台键盘；带外故障定位。

@@ -1443,3 +1443,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 4. 初始全量同步期间 SystemDB 先行完成；租户数据数百 GB 会更久，期间要监控防第三节点长期断链阻塞主库日志回收。
 
 【适用场景】SAP HANA 2.0 MDC 多级 System Replication 第三节点/异地灾备搭建；HANA 安装预检缺依赖修包；只读保护主库下的备库侧配置变更。
+
+## 2026-12-15 旧 OA（蓝凌 KMSS）待办审批自动化要点 + SAP 用户密码重置
+
+【背景】企业旧 OA 待办（蓝凌 KMSS）节点审批需要填意见并点「通过」，直接模拟表单 POST 会失败，改走无头浏览器 CDP 成功。
+
+【做法】
+1. requests 会话登录（ACEGI 表单登录）拉待办列表拿到详情链接与流程/待办 id；另存 cookie 供浏览器使用。
+2. 无头 Chrome（--headless=new --remote-debugging-port=窗口独立 profile）用 Network.setCookie 注入 cookie 打开详情页；确认表单存在、当前节点 XML 与任务 id 匹配。
+3. 页面 textarea 填审批意见并派发 input/change 事件；确认单选框默认选中「通过」（handler_pass）；点提交按钮 `process_review_button`。
+4. 提交响应「您的操作已成功！」；随后核对：待办列表少一条、流程审计接口（lbpmAuditNote listNote，需 fdModelId+fdModelName+formBeanName 全参）显示操作者/意见/时间。
+5. 审批完把证据 HTML、payload、响应 body 落盘留档；关掉无头浏览器并删除临时 profile 目录。
+
+【教训】
+1. 直接 requests POST 旧 OA 详情的 publishDraft 会报「operating parameters must not be null」，因为缺少浏览器端 JS 动态生成的字段——不要省这一步，直接走 CDP 点击。
+2. 浏览器打开详情可能从 http 自动跳转 https，cookie 设置要对当前域名有效。
+3. 审批动作前做硬守卫（表单存在 + 节点 XML 含目标节点 + 任务 id + 通过单选框），任何不满足即中止。
+4. SAP 侧重置类工单先 dry-run 查账号是否存在及锁定类型，再仅针对生产系统执行「改密+解锁+回读+新口令认证」；工单账号与姓名可用人员主数据反查确认一致。
+5. 无头 Chrome 临时进程用完就停、临时 profile 用完就删，脚本与证据文件单独保留。
+
+【适用场景】旧 OA/蓝凌流程节点审批自动化、密码重置类工单闭环、SAP 用户解锁与口令重置核验。

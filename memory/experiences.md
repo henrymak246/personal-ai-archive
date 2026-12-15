@@ -1423,3 +1423,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 4. 只做过期请求的补导也要留 buffer 备份，且补导前置会顺带引入其其他对象（如已存在的包/开发类），需评估副作用并告知使用方。
 
 【适用场景】SAP 手工 tp 导入、跨系统请求补齐、生成阶段语法/生成错误 (rc=8)、重复导入 0152 报错。
+## 2026-12-15 SAP HANA 多级系统复制第三节点搭建：SSFS 同步、sr_enable 与 sr_register 要点
+
+【背景】在已有主备（SiteA 主、SiteB 同步备）的 HANA 2.0 MDC 系统上，将另一台重装好的独立主机装成同版本同 SID 实例并注册为第三节点 SiteC（async/logreplay），形成主→备→第三级链式复制；要求主库零改动。
+
+【做法】
+1. 新节点安装同版本 HANA，SID/实例号与源一致，uid/gid 沿用现有系统，不加密、production，未签名介质需信任参数与忽略签名检查；装完先 HDB stop。
+2. SSFS：从 SiteB 复制 SSFS_<SID>.DAT/KEY 覆盖新节点安装时自建的 SSFS（备份原文件），属主 sidadm:sapsys，DAT 644 / KEY 640，md5 比对一致。
+3. 若主库不便改动，只在 SiteB 的 /etc/hosts 加第三节点主机名→IP 一行（先备份）；主库 hosts 不加也能看到第三节点（SR 拓扑由 SiteB 传播）。
+4. SiteB 执行 `hdbnsutil -sr_enable --name=SiteB`（站点名必须与现有站点名一致），输出 successfully enabled system as system replication source site，sr_state 变 is source system: true，原 SiteA→SiteB 复制不受影响。
+5. SiteC 执行 `hdbnsutil -sr_register --name=SiteC --remoteHost=<SiteB主机名> --remoteInstance=00 --replicationMode=async --operationMode=logreplay`，再 `HDB start`。sr_state 显示 online:true/async/logreplay/site id 3/active primary site 2。
+6. 验证：在 primary 节点跑 systemReplicationStatus.py 能看到三级站点关系（SiteB→SiteC）；SystemDB/xsengine 先完成，大租户 indexserver 显示 INITIALIZING Full Replica x%（数小时量级，按 MB/s 推算）。
+7. 清理：删临时推送用 SSH 密钥、authorized_keys 里的临时公钥、临时 ISO 与脚本。
+
+【教训】
+1. SLES15 SP7 最小装缺 libatomic1，HANA 安装预检报 gcc 13 assemblies 失败（SAP Note 3449186）；无外网时用本地 ISO repo：`zypper --no-refresh --non-interactive install libatomic1`（zypper 1.14.85 不支持 `-y` 简写）。
+2. `-sr_enable` 用在已经是备库的 SiteB 上不会打断上层复制，站点名要填与 sr_state 一致的已有名称。
+3. 多级 SR 只需在直接上游（SiteB）能解析第三节点主机名；注册命令不要加 `--srPort`（避免误用 xsengine 端口）。
+4. 初始全量同步期间 SystemDB 先行完成；租户数据数百 GB 会更久，期间要监控防第三节点长期断链阻塞主库日志回收。
+
+【适用场景】SAP HANA 2.0 MDC 多级 System Replication 第三节点/异地灾备搭建；HANA 安装预检缺依赖修包；只读保护主库下的备库侧配置变更。

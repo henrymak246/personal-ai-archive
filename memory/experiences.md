@@ -1403,3 +1403,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 4. 涉及生产备库的重装，攻击面控制为“只动待重装那台”，其余在线节点全程只读。
 
 【适用场景】远程通过 IPMI/IMM/iDRAC 给老旧服务器重装系统；自动化操作 HTML5 远程控制台键盘；带外故障定位。
+
+
+## 2026-12-15 SAP 旧系统手工导入传输请求：前置请求与无条件重导
+
+【背景】把一个已释放到 QAS 的传输请求手工导入一套历史较老、未接入 TMS 自动分发链的 SAP 旧系统（生产客户端），导入后生成步骤失败，随后定位到缺失的前置请求。
+
+【做法】
+1. 旧系统手工导入：把 `cofiles/K<号>.<源SID>` 与 `data/R<号>.<源SID>` 传到目标系统 `/usr/sap/trans/`，属主 `sidadm:sapsys`、权限 660，先核 md5；备份 `buffer/<SID>`；`tp addtobuffer <请求> <SID> pf=<域参数文件>` → `tp import <请求> <SID> client=<客户端> pf=<域参数文件>`。`pf=` 不能省（否则报 transdir not set）。
+2. 判断导入结果要分开看：R3trans `0000` 只代表数据入库；tp 返回码与 `ALOG`/`DEVG<请求>.<SID>` 才是生成结果。若 `PRD.ALL G 0008`，去 DEVG 看具体 include/行号与语法错误（如 `FORM 'xxx' 不存在`）。
+3. 修缺前置：按生成的报错模块回溯函数组结构（主程序 INCLUDE 列表、FORM 所在 F01 include），找到携带缺失对象的前置请求（创建更早、同作者同模块），先投递并导入前置请求；注意前置请求的旧版本会把共享 include 覆盖回旧版，之后必须重导目标请求。
+4. 重复导入：直接再 `tp import` 会被拒（rc=152，已导入完全）；用无条件模式 `U1`：`tp import <请求> <SID> client=<客户端> U1 pf=...`，再确认 ALOG `PRD.ALL G 0000` 与 DEVG `exit code 0` / `successfully generated`。
+5. 终验用数据库侧证据：E070/E071 与源系统一致；TFDIR/ENLFDIR 里 5 个新函数模块及 AREA/ACTIVE 与源系统逐行对照；REPOSRC 里各 include（U01–U13、UXX、F01、主程序）的更新时间戳对得上。注意老内核与新内核写出的 REPOSRC.DATA 是压缩 BLOB 且体积不同，不能直接比 LENGTH 或 CAST；`tp import` 会改写 cofile 的 md5。
+
+【教训】
+1. 「Main import 0000」不等于导入完成；生成步骤失败通常不是目标系统问题，而是缺前置开发对象（include/FORM 未随请求带出）。
+2. 旧系统长期不在分发链，历史上漏掉早期前置请求很常见；手工导入前先在源系统查该请求的「前序请求/任务」及对象列表（E071）。
+3. 同一函数组的多个请求乱序导入会互相覆盖 include；正确顺序是前置请求 → 目标请求，必要时用 U1 重导目标请求收尾。
+4. 只做过期请求的补导也要留 buffer 备份，且补导前置会顺带引入其其他对象（如已存在的包/开发类），需评估副作用并告知使用方。
+
+【适用场景】SAP 手工 tp 导入、跨系统请求补齐、生成阶段语法/生成错误 (rc=8)、重复导入 0152 报错。

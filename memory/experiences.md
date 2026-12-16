@@ -1463,3 +1463,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 5. 无头 Chrome 临时进程用完就停、临时 profile 用完就删，脚本与证据文件单独保留。
 
 【适用场景】旧 OA/蓝凌流程节点审批自动化、密码重置类工单闭环、SAP 用户解锁与口令重置核验。
+
+## 2026-12-16 用生产 HANA 备份重建 QAS 前的容量可行性评估（只读）
+
+【背景】测试(QAS)客户端数据出现不一致，考虑用生产系统 HANA 备份重建测试环境；需要先只读判断测试机的 HANA 服务器资源是否撑得住生产备份的恢复与运行。
+
+【做法】
+1. 逐维度对比两台机（只用 SQL SELECT / M_* 视图 + 操作系统命令，不做任何修改）：HANA 版本与 OS、CPU 核数、物理内存、磁盘容量与已用、许可证上限、现有实例与租户、备份配置与最新备份。
+2. 内存看三层：主机物理内存（free -g / M_HOST_RESOURCE_UTILIZATION）；各租户 M_SERVICE_MEMORY 的 TOTAL_MEMORY_USED_SIZE、PHYSICAL_MEMORY_SIZE、LOGICAL_MEMORY_SIZE；每个实例 global.ini 的 global_allocation_limit（以及主机计算的 ALLOCATION_LIMIT）。注意单机多实例时各实例限额之和可能超过物理内存，且已有租户已占用一部分。
+3. 磁盘换算：生产租户数据卷 + 日志卷 + 若需本地暂存备份文件的大小，对比目标机 /hana 剩余空间；不要忘记恢复后日志与数据增长。
+4. 备份侧：查 M_BACKUP_CATALOG 最近成功的 complete/log 记录与大小、M_BACKUP_CATALOG_FILES 的目的路径（backint 还是本地文件）、global.ini 的 [backup] 段和参数文件，确认备份链健康以及目标机是否有同款 backint 客户端和网络可达。
+5. 恢复布局检查：目标机是否已有同名 SYSTEMDB/租户/实例号，同名冲突；生产备份包含哪些租户（如 SYSTEMDB + 主租户 + 附加租户），租户级恢复需要目标租户名可用。
+
+【教训】
+1. 版本、OS、许可、磁盘都常是"看起来够"，真正的硬约束往往是内存：生产主租户 TOTAL_MEMORY_USED 接近目标机整机物理内存时，与现有租户并行必不够；即使全停现有租户，若生产租户的 PHYSICAL_MEMORY_SIZE 超过目标机物理内存，也只能降配勉强运行，需如实说明风险。
+2. 磁盘要把"恢复出的数据"和"若先落盘暂存的备份文件"分开算；直接走备份软件流式恢复可省一份暂存空间。
+3. 单机多实例时，allocation_limit 是每实例的配置，可以先看"全停后主机上限"与"生产租户实际使用量"之差判断是否有余量，不要只看 free 的 available。
+4. backint 备份恢复跨客户端（源客户端名≠目标客户端名）通常需要备份管理员授权，这是恢复前必须确认的前置条件。
+5. 不能把生产 SYSTEMDB 备份恢复到已有其他实例/租户的机器上，需要新建或清空实例/租户，并留意同名租户冲突；评估报告应给出结论表 + 前置确认项，全程只读不改系统。
+
+【适用场景】SAP HANA 测试环境/灾备环境的容量评估、是否可用生产备份重建、HANA 备份健康与恢复前置检查。

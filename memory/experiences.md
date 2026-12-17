@@ -1483,3 +1483,24 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 5. 不能把生产 SYSTEMDB 备份恢复到已有其他实例/租户的机器上，需要新建或清空实例/租户，并留意同名租户冲突；评估报告应给出结论表 + 前置确认项，全程只读不改系统。
 
 【适用场景】SAP HANA 测试环境/灾备环境的容量评估、是否可用生产备份重建、HANA 备份健康与恢复前置检查。
+
+## 2026-12-17 SAP 权限/传输类 OA 工单三类处置：PRD 补传请求、专用单码角色、未释放请求留待办
+
+【背景】SAP 生产系统（广药）OA 待办同日三单：QAS→PRD 传输单（两个请求号）、生产新增单事务码权限单、5 账号新增自定义事务码权限单。按既定规则（生产只动 PRD、权限可直接处理、传输按工单号不核内容、未释放不导、留待办不回复）分别处置。
+
+【做法】
+1. 传输单：先查源系统 E070 TRSTATUS 必须为 R 才导。目标 PRD 传输目录缺某请求的 cofile/data 文件时，从已验证的同款字节按 hex 通过 ABAP `OPEN DATASET ... IN BINARY MODE` + `TRANSFER` 写入目标 `/usr/sap/trans/cofiles|data`（属主/权限同目录内正常文件），回读 md5 一致；再用 FM `TRINT_TP_INTERFACE` 以 `SETTRANSFERRED` + IV_SYSTEM_NAME=PRD + IV_TRANSPORT_REQUEST 清「无数据」阻塞（返回 rc 0000/SLOG 行），最后 `TMS_MGR_IMPORT_TR_REQUEST` 先 TEST_IMPORT=X 再正式导入，逐个请求确认 TP 返回码 0000。
+2. 终验看四层：ALOG 目标系统 `PRD:101 I 0000 <时间>`、E070 两单 TRSTATUS=R 且日期为当日、E071/E071K 与 QAS 逐行一致（E071K 还应与 DEV 一致）、业务表（如 T001L）关键键值与 QAS/DEV 零差异且记录相对变更前的变化行数。注意 `SETTRANSFERRED` 后 TMSBUFREQ 仍显示 NODATAFLG/IMPFLG 旧值属正常显示滞后，以 E070/ALOG 为准。
+3. 权限单（单事务码）：为申请人新建只含一条 S_TCODE 的专用单码角色（不修改任何共享角色），AGR_1251 一行 TCD=<事务码>，PRGN_GEN_PROFILES_FOR_ROLES 生成自有参数文件，确认 UST10S/UST12/USR12 各 1 行；随后 `BAPI_USER_ACTGROUPS_ASSIGN` 以全量合并清单赋角色、`PRGN_GEN_PROFILES_FOR_ROLES(IV_USERCOMPARE='X')` 同步档案、必要时 `BAPI_USER_PROFILES_ASSIGN` 保底恢复原档案，再清 USRBF2/USRBF3 缓冲。
+4. 终验：`SUSR_USER_AUTH_FOR_OBJ_GET` 对 S_TCODE 的生效值行数与唯一 TCD 数只增 1（新增恰为目标事务码），变更前集合为变更后子集（零丢失），原有其他授权对象生效值不变；角色持有者仅目标用户；保存变更前后完整快照 JSON；提醒用户重登生效。
+5. 权限单（新增自定义事务码）：先查目标系统 TSTC/TADIR 是否已有该事务码（可跨 PRD/QAS/DEV 三系统用 `TCODE LIKE` 查），再查开发系统 E070/E071 定位携带 PROG/TRAN 对象的请求与 TRSTATUS/TARSYSTEM；未释放（D）或在目标系统不存在的，不建空角色、不改 SAP、不回复 OA，只在台账记录缺什么（哪个请求未释放、目标系统无此码），留待办等开发释放并传输后再授。
+6. OA 同意提交后必须回查评论接口（commentPage）：经由无头浏览器渲染页面只能看到评论正文，审批弹窗富文本插入经常只落「同意」；用 `POST /api/workflow/core/common/comment/updateComment`（id/module/comment{id,targetId,module,content,originContent,rawContent,relevanceHasChange:'true',disableMessage:false}，HTML 用 `<div id="wea_rich_text_default_font" ...><p>意见</p></div>`）更新刚发的评论，再查 commentPage 确认 rawContent 已变为目标回复口径。
+
+【教训】
+1. 传输导入成功与否不要看 TMSBUFREQ 的 NODATAFLG/IMPFLG（可能一直停留在旧值），以目标系统 E070=R、ALOG `I 0000`、R3trans/tp 返回码与对象/业务数据比对为准。
+2. 权限类工单优先「专用单码角色 + 全量合并赋角色」，不要改共享角色，也不要把带大权限的现有角色整包发出去；单事务码角色最小且可整角色撤回。
+3. 权限申请附件里的合并单元格（如 F2:G6）在读取 xlsx 时要展开到每一行，否则会漏掉只出现在首行的所需事务码；账号大小写不敏感但回单/脚本用申请单原样。
+4. 申请的自定义事务码在目标系统 TSTC 不存在时，不能凭空授 S_TCODE（不会生效且可能误导），要从开发请求链路（DEV E070/E071 → 释放 → QAS/PRD 导入）查阻塞点留待办。
+5. 审批意见补救是常态操作：每次提交后都跑一次评论回查+updateComment 补字，不依赖弹窗里一次输入成功。
+
+【适用场景】SAP 跨系统传输导入（含 cofile/data 缺失桥接与 SETTRANSFERRED）、OA 权限类工单最小授权建角色、OA 审批意见回查补救、未释放开发请求的待办处置。

@@ -1504,3 +1504,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 5. 审批意见补救是常态操作：每次提交后都跑一次评论回查+updateComment 补字，不依赖弹窗里一次输入成功。
 
 【适用场景】SAP 跨系统传输导入（含 cofile/data 缺失桥接与 SETTRANSFERRED）、OA 权限类工单最小授权建角色、OA 审批意见回查补救、未释放开发请求的待办处置。
+
+## 2026-12-18 参数事务权限（AS08 资产编号维护）与口述需求纠偏
+
+【背景】用户口述需求「新增生产机资产编号维护权限，权限对象 SNUMBER，事务代码 AS08，账号 GPC.FLSJ」。按 OA 工单与系统实查发现三处与口述不一致：账号多了一个点且拼写不同、对象名 SNUMBER 不存在、实际授权对象是 S_NUMBER。
+
+【做法】
+1. 先对 OA 工单：按事项关键词在待办里找到对应申请单，以单内原文确认账号与权限描述；再用 USR02 `BNAME LIKE` 实证账号是否存在（口述账号不存在时不要新建，按 OA 单/最相近实名处理并在最终回复写明）。
+2. 查事务码真实校验：TSTC 看 PGMNA/DYPNO；TSTCP 看参数事务的 PARAM（AS08 为 `/NSNUM TNRO-OBJECT=ANLAGENNR`，指向程序 SAPMSNUM 与号码范围对象 ANLAGENNR）；读程序源码（MSNUMF01 FORM check_authority）确认 AUTHORITY-CHECK 的对象与 ACTVT 分支（'*'→全部维护，'02'→维护，'11'→改当前号，'03'→仅显示）。
+3. 用 TOBJ/TOBJT 确认授权对象实名及字段（S_NUMBER：FIEL1=NROBJ、FIEL2=ACTVT），再查 PRD 现有 AGR_1251 中该对象/事务码先例，确认无现成角色可用后新建专用角色。
+4. 多对象专用角色写法：AGR_1250 每个授权对象一行头（COUNTER 1..n、NODE 1,3,5…），AGR_1251 每字段一行（COUNTER 全局递增、NODE 2,4,…），AUTH 先填角色名，PRGN_GEN_PROFILES_FOR_ROLES 生成档案后系统会把 AUTH 改成生成的授权 ID（形如 T-PDxxxxxx_A）并回写 AGR_1016/UST10S/UST12/USR12。
+5. 后续全量合并赋角色、生成参数文件（IV_USERCOMPARE='X'）、清 USRBF2/USRBF3 缓冲、终验（角色数/档案数/USR04、SUSR_USER_AUTH_FOR_OBJ_GET 生效值前后差异=只新增目标值且原集合保留、原对象授权行零丢失、USR02 未锁）。
+
+【教训】
+1. 用户口述权限需求常是转述/手抄，账号与权限对象名可能与系统实名有偏差；动手前必须对 OA 单原文 + 系统表实证，最终回复说明纠正依据。
+2. 参数事务（AS08→SAPMSNUM、SNUM→SAPMSNUM 等）的权限对象不能只看 TSTCA（常为空），要看 TSTCP-PARAM 与程序 check_authority 源码；ACTVT 选能满足业务的最小值（维护='02' 即可，无需再给 03/11）。
+3. 专用角色生成档案后，AGR_1250/AGR_1251 的 AUTH 字段会由角色名变为生成授权 ID（T-xx…_A），自动化守卫/dry-run 校验不能断言 AUTH==角色名，应按档案名前缀判断。
+4. 多对象角色的行数口径：UST12 按字段逐行（3 个字段=3 行），USR12 按授权对象逐行（2 个对象=2 行），校验阈值别按字段数一刀切。
+5. 一张 OA 单含多项权限、用户只口述其中一项时，只做被点名的那项；整单未做完不要回「已处理」，在回复里列明剩余项（哪个账号、缺什么、探测结果），避免工单状态与事实不符。
+
+【适用场景】SAP 事务码最小权限开通（尤其是参数事务）、口述需求与 OA/系统实名的核对、专用角色创建与 PRGN 生成后的校验口径。

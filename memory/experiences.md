@@ -1642,3 +1642,24 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - OA 新单里「账号维护类」工单信息质量参差，留待办不是偷懒而是纪律：无规范不动账号状态、无参照人/账号 ID 不建号、范围模糊不猜。
 
 【适用场景】SAP 权限类 OA 巡检：事务码类专用角色新建与终验、脚本假失败分辨、混合/信息不全工单的留待办判据、旧 OA 工单附件识别。
+
+## 2026-12-22 生产 HANA 备库分离后对接新测试应用：SWPM 交互续跑与生产只读边界
+
+【背景】某生产 S/4HANA（HANA 主备+HA）按计划把备库从生产 System Replication 分离为独立可写库，供新建测试应用服务器对接；全程生产主库/VIP/应用节点只读不改，改动仅限已授权分离的备库与新建测试应用机。
+
+【做法】
+1. 分离后先做只读健康与隔离核验：备库 `hdbnsutil -sr_state` 必须为 `online: true / mode: none`，各 HANA 进程 GREEN，SYSTEMDB/租户库 ACTIVE；测试应用机 hosts/profile 只指向分离后的备库地址，不映射生产主库/VIP；用应用机 `ss` 与备库 `M_CONNECTIONS` 双向确认远程连接只来自测试应用机，无任何生产网段连接。
+2. 同时从跳板只读复核生产主库：SR 仍为 primary/原 site，`has secondaries/consumers attached: false` 表示备库已解绑，生产 VIP 仍在主库，生产应用节点进程全 GREEN 且原 DB 连接数不降。生产端零改动、零登录写操作。
+3. SWPM（SAPinst）续跑安装 CI/PAS：先确认失败点（本次为 `checkDDIC000Password`）。DDIC client 000 口令不要猜主密码或安装密码，离线只读校验数据库 `SAPHANADB.USR02` 的 iSSHA-1 哈希确认后再填。
+4. 恢复旧 run 的硬规则：必须成组恢复同一批的 `keydb.xml + instkey.pkey + inifile.xml + inifile.params`（同时间戳同批次）。只恢复 keydb/instkey 而留下另一轮 inifile.xml 会报 Note 2393060「Invalid encrypted hash code of DES key」；`SAPINST_SKIP_DIALOGS=true` 会另起全新 run 并把旧 keydb 移走，不能用于续跑。
+5. 续跑用环境变量而非命令行参数：`SAPINST_EXECUTE_PRODUCT_ID`、`SAPINST_INPUT_PARAMETERS_URL`、`SAPINST_USE_HOSTNAME`，并 unset `SAPINST_SKIP_DIALOGS` 等强制跳过变量，`./sapinst -nogui` 启动后走 SLPP REST/Web UI。
+6. SLP 接口要点（Basic auth + CSRF cookie）：先 `GET .../config` 带 `x-csrf-token: Fetch` 取得 token 与 session cookie，再 POST 带 token/cookie。对 `diRestartOrCancel` 提交 `rb1=raContinue` 会自动继续执行；错误 messageBox 需 POST `actions/OK` 关闭，随后出现对应参数对话框（如 `d_nw_ddic_logon`）；POST config 改正 password 并返回 validation OK 后自动继续，无需另发 NEXT；完成后 messageBox OK→状态 FINISHED→`actions/EXIT` 正常退出。
+7. 完成标准不只看进程退出码，还要看：SWPM 返回码 0、SLP monitor=FINISHED/progress 100、`EvalForm.html` 更新时间、无 sapinst/sapwebdisp 残留；应用侧验证两个实例 sapcontrol 全 GREEN、R3trans -d 0000、端口监听、hdbuserstore 指向分离备库、默认 profile 正确且安装期临时限制参数已被 `setABAPNormalMode` 清除。
+
+【教训】
+- 生产环境任何动作前先划清「只读复核对象」与「获授权变更对象」；跨网可达不等于可用，profile/hosts 层面把测试环境与生产 VIP 隔离，并用双向连接表证明零串连。
+- SWPM 失败后最忌直接带 SKIP_DIALOGS 重跑；先保全失败 run 的全部状态文件，再成组恢复；口令应在数据库离线哈希验证后确定，不要拿主密码测试。
+- 交互续跑对话框的密码值常来自旧 keydb/inifile 中的旧输入，改参数文件不会自动影响已存在的 run；必须在对话框 config 中更新。
+- 系统复制来的测试库可能继承生产服务器定义与后台作业（CCMS 会尝试向旧应用服务器名发消息产生无害报错）；正式启用测试业务前应清理旧服务器定义、检查/停用继承的后台作业与出站 RFC/接口，避免测试库任务触达生产外部系统。
+
+【适用场景】SAP 系统复制/SWPM 中断续跑、HANA 主备分离后新应用对接、生产只读边界与隔离验证、跨轮 keydb/inifile 状态恢复、SLP REST 交互自动化。

@@ -1663,3 +1663,21 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 系统复制来的测试库可能继承生产服务器定义与后台作业（CCMS 会尝试向旧应用服务器名发消息产生无害报错）；正式启用测试业务前应清理旧服务器定义、检查/停用继承的后台作业与出站 RFC/接口，避免测试库任务触达生产外部系统。
 
 【适用场景】SAP 系统复制/SWPM 中断续跑、HANA 主备分离后新应用对接、生产只读边界与隔离验证、跨轮 keydb/inifile 状态恢复、SLP REST 交互自动化。
+
+
+## 2026-12-22 广药账号「描述」修改：指 ADRP 姓名而非角色文本或 USR21 技术描述；PRD 无此号时如实报告不擅自建号
+
+【背景】用户要求「广药三系统 CY_JK_3PL_WL 的描述改为『G0F0 广药供应链』」。该账号此前只在 DEV/QAS 建过（PRD 未建）。「描述」可能指角色文本（JK 3PL test role）、USR21-TECHDESC 或 SU01/SUIM 显示的用户姓名（ADRP NAME_TEXT）。
+
+【做法】
+1. 先只读三系统取证再定目标：角色文本=「JK 3PL test role」、USR21-TECHDESC 为空、ADRP 姓名=「G0A0 广州市医药进出口有限公司」（公司代码+公司简称，与同批账号建号口径一致）。目标值与姓名口径同构（G0F0=公司代码、广药供应链=简称），判定「描述」=用户姓名 NAME_TEXT。
+2. 三系统逐个做 BAPI_USER_EXISTENCE_CHECK：DEV/QAS 存在（088），PRD client 101 不存在（124），PRD 也无同名角色 → 只改 DEV/QAS，PRD 不建号不改动，在结果里明确写出「PRD 无此账号」。不要因为用户说「三系统」就顺手在 PRD 新建带 S_DEVELOP 的账号。
+3. 改姓名用 BAPI_USER_CHANGE：ADDRESS 结构填 LASTNAME/FIRSTNAME，ADDRESSX 对应字段填 'X'，读 RETURN 无 E/A 后 BAPI_TRANSACTION_COMMIT WAIT='X'；改前改后各存一份完整快照（USR02/USR01/USR21/ADRP 全字段/AGR_USERS/UST04/USRBF2,3 行数/BAPI_USER_GET_DETAIL ADDRESS）。
+4. 终验：ADRP NAME_LAST/NAME_FIRST/NAME_TEXT 及自动联动的 MC_NAMELAS/MC_NAMEFIR 变为目标值；USR21（PERSNUMBER/ADDRNUMBER）/USR01/USR02/AGR_USERS/UST04 全部与快照一致；USRBF2/USRBF3 行数不变 → 纯姓名变更无需清缓冲、无权限变化、不需要用户特别重登即可在下次会话看到（但仍以新查询为准）。
+
+【教训】
+1. SAP 说「描述」先列三种候选（姓名 ADRP、角色文本、地址/技术描述）逐一实查，用目标值格式（此处「公司代码+简称」）反推它对应哪个字段，比猜稳。
+2. 用户说「三系统」而某系统没有该对象时：按事实做已在的系统，缺的系统如实报告并问是否新建，绝不擅自创建带权限的账号。
+3. 姓名变更后 ADRP 的 MC_NAMELAS/MC_NAMEFIR 会自动联动，属预期；其余表行数零变化是「只改了姓名」的硬证据。
+
+【适用场景】SAP 用户姓名/地址修改（BAPI_USER_CHANGE ADDRESS+ADDRESSX）、账号存在性三系统核查、只改点名字段的改前后快照终验。

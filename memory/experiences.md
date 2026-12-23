@@ -1681,3 +1681,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 3. 姓名变更后 ADRP 的 MC_NAMELAS/MC_NAMEFIR 会自动联动，属预期；其余表行数零变化是「只改了姓名」的硬证据。
 
 【适用场景】SAP 用户姓名/地址修改（BAPI_USER_CHANGE ADDRESS+ADDRESSX）、账号存在性三系统核查、只改点名字段的改前后快照终验。
+
+
+## 2026-12-23 生产 HANA 双机挂 HA 停机换内存：停应用层顺序与 Lenovo SR950 内存扩容判定
+
+【背景】用户要求对生产 HANA 两台服务器挂起 HA 并关机以更换内存，中途补充「先停了生产整个环境」。实际硬件为 Lenovo ThinkSystem SR950（2× Xeon Platinum 8276 无后缀、2/8 路、96 DIMM 槽、当前 24×64GB=1.5TB）。
+
+【做法】
+1. 先只读取证：确认集群角色/VIP/SR 状态、HANA 实例（SAPH4P_00.service，非 SAPHANA_H4P_HDB00）、系统服务单元、备份进程、硬件 dmidecode 与 BMC SEL，存停机前基线快照。
+2. HA 挂起：在 DC 执行 `crm configure property maintenance-mode=true`，用 `crm configure show` + `crm_mon -1` 确认 maintenance-mode=true 且资源标记 (maintenance)，避免停机触发 fence/切换。
+3. HANA 停机：确认无备份进程 → 先停备库节点，再停主库节点（`su - h4padm -s /bin/bash -c '/usr/sap/<SID>/HDB00/exe/sapcontrol -nr 00 -function Stop'`）；注意 GetProcessList 中 GRAY/Stopped 仍占 12 行，不能只 grep GREEN 判断结束，应以 `ps -eo comm | grep '^hdb'` 和业务端口 30013/30015/30041 关闭为准。
+4. 应用层：按 AAS→PAS→ERS→ASCS 顺序逐台 `sapcontrol -nr <nn> -function Stop`；本次 .172 D00→.171 D00→.170 ERS11/ASCS01，端口 3200/3300/3601/3901/8000/8002/8101 全 closed 确认。
+5. 关机：`sync; (sleep 2; systemctl poweroff) &` 下发后 ping/SSH 端口验证离线。maintenance-mode=true 持久化在 CIB，恢复上电后需显式改回 false。
+
+【教训】
+1. 换内存前应先把 SAP 应用层停掉再停数据库（本次先停了 HANA 后才补停应用，顺序不够理想，好在大机应用可恢复）；「停生产整个环境」=应用实例+SAP 服务都停，不只是数据库服务。
+2. Lenovo SR950：每 CPU 12 DIMM 槽（6 通道×2DPC），2 颗 CPU 仅一个 tray 24 槽可用。当前 24×64GB 已满且为无后缀 8276 的容量上限（每 CPU 最多 1TB=12×64GB，2 颗共 1.5TB）。
+3. 128GB 只有 3DS RDIMM（Gen2 2933 4Rx4 件号 4ZC7A15113/B587），3DS 不能与现有 RDIMM 混插；无后缀 8276 每 CPU >1TB 不受支持（12×128GB/CPU=1.5TB/CPU 超限），6×128GB/CPU 仍 768GB/CPU 无增益。要扩容必须换 M/L 后缀 CPU（如 8276M/8276L，2TB/4.5TB 每 CPU）+ 3DS 128GB/256GB DIMM，或增加 CPU/compute tray，按 ServerProven 校验。
+4. 同规格不同料号混插（如 2 根 SK hynix 与 22 根 Micron 同为 64GB 2Rx4）可能来自原厂混料，扩容/更换时需逐槽核对料号与排序规则。
+
+【适用场景】生产 SAP HANA 停机维护、HA 维护模式、SAP 应用层停机顺序、Lenovo ThinkSystem SR950/Intel Xeon 内存兼容与扩容评估。

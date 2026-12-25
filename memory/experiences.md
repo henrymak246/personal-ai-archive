@@ -1767,3 +1767,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 监控 API 无数据要先排除指标名大小写（`CpuUsage`），再看对照组，避免误报「监控正常」。
 
 【复用建议】没有登录口令时的云服务器只读体检顺序：云 API（状态/磁盘/到期/续费/快照/安全组）→ 公网端口三种结果分开记 → 同 VPC 有 TAT/跳板通道则内网端口+SAP 5NN13 跳转识别实例 → 监控 API 用正确指标名并对对照组 → 结论按「运行中 / 已停 / 暴露面 / 备份缺口 / 无法取证」分层写，不猜系统内数据。
+
+
+## 2026-12-25 HANA SR 备库重新挂回主库：先确认主备方向，注册报错先查主库防火墙（HANA SR 运维教训）
+
+【背景】生产 HANA 主备双机中的备库此前被分离出来当独立测试库用了一段时间；用户要求「关闭测试态并重新成为备机，注意不要搞错主备关系」。目标：备库回到 System Replication，主库和 VIP 保持不动。
+
+【做法】
+1. 动手前在双机各确认一次角色：主库 `hdbnsutil -sr_state` 应为 mode primary / site id / site name / has secondaries attached；备库为 mode none（独立态）。同时确认 VIP 仍在主库网卡上、应用连接都指向 VIP。操作前备份备库 global.ini。
+2. 停备库 HANA（sapcontrol Stop，等 sr_state 显示 online false 再注册）。
+3. 注册（停机方式，不加 --online）：`hdbnsutil -sr_register --remoteHost=<主库主机名> --remoteInstance=<实例号> --replicationMode=sync --operationMode=logreplay --name=<备站点名> --remoteName=<主站点名> --force_full_replica`，成功后用 `sapcontrol -nr <nr> -function StartSystem HDB` 启动。
+4. 首次注册返回 rc=130：`unable to contact primary site host <ip>:40002 ... Trying old-style port (port offset +100)`。根因是主库 firewalld 此前因其他任务被开启，只放行了备份等端口，没有放行 SR 的 40001–40043。处置：在主库 firewalld public zone 仅加一条限定源的 rich rule（源=备库 SR 网 IP，端口 40001-40043 tcp，runtime+permanent），事先备份 zone xml。这是整个过程对主库唯一改动。
+5. 全量复制进度看备库数据盘增长（`/hana/data/<SID>` 体积/df）和租户 trace；约 1.7TB 全量复制用了约 55 分钟。★ 监控复制状态时 `M_SERVICE_REPLICATION` 是按数据库分开的：在 SYSTEMDB 端口只能看到 SYSTEMDB 自己 1 行，必须再分别连每个租户的 SQL 端口（HXP/HOP 各自端口）才能看全 6 行；只查 SYSTEMDB 会误以为复制停滞。
+6. 终验四项：备库 11 进程全 GREEN、sr_state 为 secondary/logreplay、active primary site 指向主站点；备库只监听回环 SQL 端口、到业务端口的非回环已建立连接为 0；主库 11 进程 GREEN、VIP 仍在主库、`has secondaries/consumers attached: true`，所有复制行 `SECONDARY_ACTIVE_STATUS=YES / SECONDARY_FULLY_RECOVERABLE=TRUE / REPLICATION_MODE=SYNC / REPLICATION_STATUS=ACTIVE / BACKLOG_SIZE=0`；业务应用实例全 GREEN 且生产连接仍经 VIP 正常。
+
+【教训】
+- 注册失败的「连不上主库 40002」不等于主库 SR 有问题，多数是主库防火墙/网络策略；先看主库 firewalld 状态和规则，再做最小放行（限定源 IP+端口段）。
+- 备库被当独立库用过之后回挂必须带 `--force_full_replica`，原独立数据会被全量覆盖，操作前要明确其中数据不再需要。
+- HA 集群软件若本来就没运行（不是 maintenance-mode），SR 同步正常也不代表有自动切换；报告里要如实写「靠手动 SR、无自动切换」。
+
+【复用建议】HANA SR 备库回挂检查清单：确认主备方向与 VIP → 备份备库配置 → 停备库 → 注册（force_full_replica）→ 启动 → 看全租户复制行（不要只看 SYSTEMDB，按数据库分端口查）→ 备库无外部 SQL 监听/无外部连接 → 主库 VIP 与连接不变 → 应用实例 GREEN。

@@ -1988,3 +1988,20 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 变更脚本别用 stdin heredoc 喂 python（3.14 会崩），一律写 .py 文件再执行。
 
 【复用建议】SAP 后台作业"恢复一批被取消的周期作业"标准流程：BAPI_XMI_LOGON → BAPI_XBP_JOB_HEADER_MODIFY(MASK STARTCOND=X, 设 SDLSTRTDT/SDLSTRTTM/PRD*/PERIODIC) → BAPI_XMI_LOGOFF → HANA 复核 TBTCO/TBTCS/TBTCP + SNAP 计数。
+
+
+## 2026-12-29 客户 HA 文档合集整理：桌面散件移动、归档件复制留原件、md5 校验、清单记录来源
+
+【背景】用户要求「整理所有广药高可用相关文档放在桌面建立一个叫广药高可用实施文档」的文件夹。相关文档散落在桌面顶层（近期 PPT/PDF 交付件）和多个按日期命名的归档目录（文档归档）里。
+
+【做法】
+1. 先搜索再判定：按「客户名/高可用/HA/灾备」搜桌面、各归档目录与临时工作目录，逐个预览 docx/xlsx/pptx 内容确认是否属于 HA 范畴；合同报价类单列「05-合同与报价（参考）」并注明属参考资料。
+2. 桌面顶层散件用 mv 移入（桌面变干净）；归档目录里的原件用 cp -p 复制，原件保留不动，清单里写明每个文件的归档来源路径。
+3. 建一份 `00-文档清单.md`：目录结构树 + 每个文件一行说明（页数/内容要点）+ 归档来源路径。
+4. 收尾逐一 md5sum 与原件比对（目录树内文件逐一比对，截图目录做 md5 排序比对），并确认桌面顶层不再有散件。
+
+【教训】
+- Git Bash 的 mv 不支持 -p 选项（报 unknown option），用普通 mv；cp 支持 -p。
+- 用 python 预览 xlsx 打印含 emoji/警告符号的单元格会触发 GBK UnicodeEncodeError，只是打印问题，不影响读取和整理。
+
+【复用建议】「整理某主题文档成一个文件夹」标准四步：全盘搜候选 → 预览确认相关性与分类 → 桌面件移动、归档件复制并保留原件 → 00-文档清单.md + md5 全量校验。

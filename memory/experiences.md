@@ -1868,3 +1868,20 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 写生产前先确认自己用的 RFC 账号有跑 AIR 的权限（本例该账号只挂 SAP_ALL 一个 profile 即可）；未动模板角色和其他用户，范围严格点名。
 
 【复用建议】「快照 → 查空 → 照旧档补授权 → PRGN 重生成 → 清缓冲 → 快照 → 自动 diff 判 SAP_CHANGE_VERIFIED」可作为 SAP 角色授权追加的标准收尾流程；回退=按 before 快照删新增 COUNTER 行 → 重跑 PRGN → 清缓冲。
+
+## 2026-12-28 方案简化版配套简化人天消耗计划 xls：双表 + 公式联动，Excel COM 转 .xls（方案交付经验）
+
+【背景】承接同日「Proxmox VE 应用层高可用方案简化版」（桌面 docx+pdf 3 页），用户追加「同时输出 xls 的简化人天消耗计划」：只要人天消耗计划，不求详细文档。
+
+【做法】
+1. 口径与简化版方案一致：2 节点 Proxmox VE（本地 ZFS 镜像 + pvesr + QDevice）、HANA 保持物理机 + HANA SR；按 6 阶段 16 项任务拆「平台工程师 / SAP BASIS」两列人天，合计 15.0 人天（平台 11.0 + BASIS 4.0）。
+2. 工作簿 2 个 Sheet：「人天计划」= 标题/副标题/范围行 → 表头（冻结 A5、打印标题行 4:4）→ 阶段标题行 → 任务行（序号/工作项/工作内容/两列人天/小计公式 =D+E）→ 阶段小计（SUM 回本阶段任务行）→ 合计（=SUM(各阶段小计行)）；表末说明写清人天口径与不含项。「汇总」= 按角色（人天+占比公式）／按阶段（带周次）／按周分配（4 周，跨表引用人天计划的阶段小计），修改任务人天后自动联动。
+3. 版式：横版 A4 fitToWidth=1、页脚页码 &P/&N；openpyxl 只能写 xlsx，再用 Excel COM（DispatchEx("Excel.Application")，Visible=False，DisplayAlerts=False）打开 → CalculateFullRebuild 回读关键单元格 → SaveAs(..., FileFormat=56) 存 .xls → ExportAsFixedFormat(0, pdf) 出预览；fitz 渲染 PNG 逐页目检。
+4. 排版细节：阶段标题孤行用 `ws.row_breaks.append(Break(id=阶段标题行-1))` 在阶段四前手动分页（第一页=阶段一~三，第二页=阶段四~六+合计+说明）；工作项列宽需 ≥ 最长中文标题字数×2+3，否则末字被折行；说明行按合并列总宽估算是否换行，避免单字孤行。
+
+【教训】
+- openpyxl 写的公式不计算缓存值，需在 Excel COM 里 CalculateFullRebuild 并回读校验数值（本次 D/E/F=11.0/4.0/15.0，按周 4.5/6.0/3.0/1.5）。
+- Excel COM FileFormat=56 即 .xls；重开 .xls 确认公式仍保留（=SUM(...)）而非被压成值。
+- 简化计划默认不单列项目管理人天（已含在各阶段内），并在说明写明不含项（硬件上架/网络/HANA 层/采购订阅/UPS 机房/现有开发测试环境）。
+
+【复用建议】「简化方案 docx+pdf」+「简化人天计划 xlsx/xls」可作一对交付：口径统一、表格数字全部公式联动、按周分配用跨表引用，用户改任一人天即自动汇总。

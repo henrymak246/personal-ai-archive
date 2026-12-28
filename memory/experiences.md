@@ -1826,3 +1826,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 变更脚本默认 dry-run，只有显式 `--go` 才写；守卫不满足即中止；未通过全部校验不得声称完成。
 
 【复用建议】「调查→复用现成角色→全量合并→清缓冲→独立只读复核」五步可以固化为生产权限分配的标准工序；复核脚本不要复用 apply 的期望清单，要能从角色定义独立推导期望并对比实时快照。
+
+
+## 2026-12-28 SAP LSMW 批导报 OPEN_DATASET_NO_AUTHORITY：对象重新生成后程序号变化导致 S_DATASET 授权失效（SAP 权限运维经验）
+
+【背景】某 SAP ECC 生产系统用户做 LSMW 批导，Read data 步骤报 ABAP 运行时错误 `OPEN_DATASET_NO_AUTHORITY`（异常 `CX_SY_FILE_AUTHORITY`，程序 `/1CADMC/SAP_LSMW_READ_0000xxxx`，短文本 No authorization to open file "…….lsmw.read"）。只读排查后定位为权限问题而非程序或文件问题。
+
+【做法】
+1. 从 ST22 dump 表 SNAP（按 SEQNO 000/001/002 拼接）读出：出错程序 `/1CADMC/SAP_LSMW_READ_00000037`、FORM `OPEN_OUTPUT_FILE`、被拒文件 `…F-02.lsmw.read`、程序内部行号。
+2. 用 LSMW 配置表定位对象：`/SAPDMC/LSOATT`（对象 → PROGRAMNUMBER，即生成程序号）、`/SAPDMC/LSOFIL`（对象 → FILE_READ/FILE_CONV 文件名）、`/SAPDMC/LSOINP`（输入文件）；再用 TRDIR/TADIR 看生成程序的创建人/修改人/时间，确认该对象近期被「重新生成」过，程序号由旧号变为新号。
+3. 查授权：角色 `AGR_1251` 里 `OBJECT='S_DATASET'` 按授权档案聚合看 PROGRAM/FILENAME/ACTVT；全表搜 `PROGRAM LIKE '%新号'` 是否任何角色有授权；再看角色持有者 `AGR_USERS`、用户生效值 `SUSR_USER_AUTH_FOR_OBJ_GET`。
+4. 结论模式：S_DATASET 的 PROGRAM 字段按「生成程序名」精确写法授权（如 `/1CADMC/SAP_LSMW_READ_00000023`），LSMW 对象一旦重新生成拿到新程序号（…00000037），旧授权全部作废；用户另一个带通配 PROGRAM=`*`/FILENAME=`*` 的角色往往只有读权限（ACTVT 33/A6），不含写（34），所以读输入文件可以、写 .lsmw.read/.lsmw.conv 被拒。全系统查无任何角色授权新程序号。
+
+【教训】
+- S_DATASET 的 ACTVT 口径：33=读、34=写或删、A6=带过滤读、A7=带过滤写；`OPEN DATASET … FOR OUTPUT` 检查 34（带 FILTER 则 A7），报错即 `OPEN_DATASET_NO_AUTHORITY`。
+- LSMW 生成程序号（READ/CONV）不是固定不变的，重新生成对象（改结构/映射/另存等）可能分配新号；把程序号写死在角色授权里迟早失效。长期做法是 PROGRAM 用通配（如 `/1CADMC/SAP_LSMW_*`），或把「重新生成 LSMW 对象后同步更新角色授权」写进操作流程。
+- 排查时同时看对象当前的 PROGRAMNUMBER、TRDIR 的最近修改时间、以及 dump 里程序名，三者互相对上才能定案；只看报错文本容易误判为文件权限或路径问题。
+- 同角色持有人都可能踩雷（本次另一名同角色用户当天也有一条同错误 dump），报错次数可用 SNAP 按用户+日期统计。
+- RFC 读表注意：RFC_READ_TABLE 的 OPTIONS 每行上限约 72 字符，超长会报动态条目解析错误并使连接失效；每次查询用独立连接、长条件改 LIKE + 程序侧过滤。
+
+【复用建议】「OPEN_DATASET_NO_AUTHORITY → SNAP 取程序名和文件名 → LSOATT/LSOFIL 对对象 → TRDIR 看是否刚重新生成 → 查角色 S_DATASET 有没有这个程序号的 34 写授权」五步可直接复用；修复时照旧授权条目样式给新程序号补 33/34/A6/A7，生成参数文件并让用户重登，改前先做快照。

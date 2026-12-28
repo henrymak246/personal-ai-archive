@@ -1846,3 +1846,25 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - RFC 读表注意：RFC_READ_TABLE 的 OPTIONS 每行上限约 72 字符，超长会报动态条目解析错误并使连接失效；每次查询用独立连接、长条件改 LIKE + 程序侧过滤。
 
 【复用建议】「OPEN_DATASET_NO_AUTHORITY → SNAP 取程序名和文件名 → LSOATT/LSOFIL 对对象 → TRDIR 看是否刚重新生成 → 查角色 S_DATASET 有没有这个程序号的 34 写授权」五步可直接复用；修复时照旧授权条目样式给新程序号补 33/34/A6/A7，生成参数文件并让用户重登，改前先做快照。
+
+
+## 2026-12-28 SAP LSMW 批导文件写权限修复：直接补 S_DATASET 授权 + PRGN 重生成 + 清缓冲 + before/after 快照复核（SAP 权限运维经验）
+
+【背景】承接同日「LSMW 重新生成后程序号变化导致 S_DATASET 授权失效」的只读定位，用户确认后在生产系统执行修复：给受影响的授权角色（旧式 AGR_1250/AGR_1251 结构，经由授权档案 profile 生成）追加 3 档 S_DATASET 授权，并让 PRGN 重生成 profile、清用户缓冲、逐项复核。
+
+【做法】
+1. 改前全量快照（独立脚本逐表落 JSON）：角色表 AGR_1250/1251/1252/1016/DEFINE/TEXTS/FLAGS/TIME/TIMEC/USERS、profile 表 USR10（不选 3750 长字段）/UST10S/USR12/UST12、每名持有人 UST04、USR02、USRBF2/USRBF3 行数、`SUSR_USER_AUTH_FOR_OBJ_GET` 的 S_DATASET 生效值。
+2. 先查空：全系统该授权对象下 `LIKE '%新程序号%'` 0 行、拟用的授权 ID 在角色和派生表里均未占用、当前 max(COUNTER)/max(NODE) 顺延即可。
+3. 追加授权照旧档结构 1:1 拷贝：每档 = 1 条 AGR_1250 头（OBJECT=S_DATASET、AUTH=新授权ID、NODE=新号、ATEXT 抄同对象旧行）+ 3 组 AGR_1251 值（ACTVT 33/34/A6/A7 共用一个 new node；FILENAME 一个 node；PROGRAM 一个 node），共 6 行/档；本次 3 档 = 18 行。关键：ACTVT 四个值必须挂在同一个 node 下才是一次授权。
+4. `PRGN_GEN_PROFILES_FOR_ROLES`（IT_ROLES 只填 AGR_NAME，IV_USERCOMPARE='X'）生成授权档案 → 派生表自动出来（本例 UST10S/USR12 18→21、UST12 104→122），ET_RETURN 无 E/A 即成功。
+5. 清缓冲：`DELETE FROM usrbf2/usrbf3 CLIENT SPECIFIED WHERE mandt = sy-mandt AND bname = 用户`（4 人），再 SELECT COUNT 回读 0；否则用户不重登旧缓冲里仍是旧权限。
+6. 改后快照 + 自动对比脚本，判据全过才报成功。
+
+【教训】
+- PRGN 重生成会顺带刷新元数据：角色的 CHANGE_DAT/TIM/USR、USR10 的 MOD*/NRAUT（授权条数，18→21 对应 NRAUT 398→464）、USR12 既有行的 MOD* 时间戳全部变成当前操作者和时间——这不是权限变化，对比时要区分「权限字段」和「PRGN 刷新字段」，避免误报回退；真正要保证的是旧行逐字段原样保留。
+- 授权档结构：每档 S_DATASET = 6 条值行、4 个 node（头 node + ACTVT node + FILENAME node + PROGRAM node），ACTVT 的 33/34/A6/A7 共享同一 node；照抄同角色旧档的 MODIFIED/NEU（U/O）即可通过派生。
+- 生效值 `SUSR_USER_AUTH_FOR_OBJ_GET` 返回的 VALUES 是按授权逐条展开（不去重），判定增量时要用 Counter 差集：本次每名用户恰好 +18 行（ACTVT 各 +3、FILENAME read +2/conv +1、PROGRAM READ 新号 +1/CONV 新号 +2），旧值零减少。
+- AIR（RFC_ABAP_INSTALL_AND_RUN）编译失败不会执行任何写入；ABAP 7.40 上 `SELECT a b c FROM tab INTO (x,y,z) WHERE …` 不带 SINGLE 会被当成 SELECT loop 要求 ENDSELECT，务必 SELECT SINGLE。每行 ≤70 字符、不含 @。
+- 写生产前先确认自己用的 RFC 账号有跑 AIR 的权限（本例该账号只挂 SAP_ALL 一个 profile 即可）；未动模板角色和其他用户，范围严格点名。
+
+【复用建议】「快照 → 查空 → 照旧档补授权 → PRGN 重生成 → 清缓冲 → 快照 → 自动 diff 判 SAP_CHANGE_VERIFIED」可作为 SAP 角色授权追加的标准收尾流程；回退=按 before 快照删新增 COUNTER 行 → 重跑 PRGN → 清缓冲。

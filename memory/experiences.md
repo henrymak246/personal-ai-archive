@@ -1968,3 +1968,23 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 窄列备注（宽 16 的列里写英文词）要按「至少 4 行」预留行高；改了措辞后用 PDF 文本比对确认末行没被裁。
 
 【复用建议】Proxmox 三节点方案的标准口径：3 票自然多数 quorum = 2、无需 QDevice、pvesr 每台 VM 复制到指定对端（2 副本均衡）、本地 ZFS mirror、容量公式 ×1.2、独立 NAS 只放共享目录不存 VM 盘、CPU 跨代热迁移属条件项；交付件验收三件套 = fitz 文本比对 0 缺失 + 逐页 PNG 目检 + Excel COM 重算回读。
+
+
+## 2026-12-28 SAP 后台作业：用 BAPI_XBP_JOB_HEADER_MODIFY 把被批量置 Z 的周期作业恢复排队
+
+【背景】某 S/4HANA 测试环境曾因装机收尾批量 `UPDATE TBTCO SET STATUS='Z' WHERE STATUS='S'` 留下 249 个 Cancelled 作业。用户圈选其中 3 个 SD 开票周期作业要求恢复运行。只改这 3 个，其余 246 个 Z 不动，同 JOBCOUNT 的其他作业也不动。
+
+【结论口径】
+1. 通道：RFC 用户登录后先 BAPI_XMI_LOGON(INTERFACE='XBP', VERSION='3.0')，再逐个 BAPI_XBP_JOB_HEADER_MODIFY：JOBCOUNT/JOBNAME/EXTERNAL_USER_NAME + JOB_HEADER(BP20HEAD) 设 SDLSTRTDT/SDLSTRTTM、PRD*(00/00/001/00/00)、PERIODIC='X'，MASK-STARTCOND='X'；DONT_RELEASE 不传→自动 release，STATUS Z→S；最后 BAPI_XMI_LOGOFF。三个 RETURN 全初始即成功。
+2. LASTSTRTDT/LASTSTRTTM 必须留初始（不能设空串，RfcSetChars 对 DATS/TIMS 设 '' 报 rc=22）；留初始才会按新排期再次运行。
+3. 排期必须早于目标时刻执行：CHECK_DTTM_1010 把过去 ≤3720s 的排期改成当前时间，更早报 STARTDATE_IN_THE_PAST。
+4. RELEASE 写 TBTCS 是按 JOBNAME+JOBCOUNT 删插，同 JOBCOUNT 的其他 JOBNAME 行不受影响。
+5. BP_JOB_MODIFY 非 RFC-enabled（rc=5, 410），要用 BAPI_XBP_JOB_HEADER_MODIFY。
+6. 验证：HANA 直查 TBTCO/TBTCS/TBTCP/TBTCCNTXT 前后快照逐字段对比；状态计数 Z 249→246、S 117→120；其余 Z 全字段不变；SNAP 当天 0 新增。
+
+【教训】
+- 恢复作业前先抓 before 快照（目标行全字段 + 全表状态计数 + Z 列表），改后按快照逐字段 diff，非目标行必须 diff 为空。
+- 周期作业的 SDLSTRTDT 改到新日期时 LASTSTRTDT/LASTSTRTTM 要清回初始，否则会被判 LAST_STARTDATE_IN_THE_PAST。
+- 变更脚本别用 stdin heredoc 喂 python（3.14 会崩），一律写 .py 文件再执行。
+
+【复用建议】SAP 后台作业"恢复一批被取消的周期作业"标准流程：BAPI_XMI_LOGON → BAPI_XBP_JOB_HEADER_MODIFY(MASK STARTCOND=X, 设 SDLSTRTDT/SDLSTRTTM/PRD*/PERIODIC) → BAPI_XMI_LOGOFF → HANA 复核 TBTCO/TBTCS/TBTCP + SNAP 计数。

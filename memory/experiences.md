@@ -2080,3 +2080,24 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 关机前最后一步 `sync` 再 `poweroff --no-block`；ping 刚掉线的那一秒可能仍有回包，属正常收尾延迟，等十几秒再看。
 
 【复用建议】「HA 环境整机关机/换硬件窗口」标准顺序：只读基线（含发现已停实例）→ 挂维护模式并回读 → 停应用（ERS/ASCS → PAS）→ 停 HANA（备 → 主）→ 主机 poweroff → ping/端口终验。恢复按相反顺序并记得关维护模式；恢复前先确认 HANA 不自启的配置。文档里写清「恢复时必须做」的 3-4 条清单（关维护模式、先起 HANA、拉起早已停的实例）。
+
+
+## 2026-12-31 SAP 传输请求跨 DEV→QAS→PRD 全链：传输目录不共享时的可靠做法与三个坑
+
+【背景】客户 SAP 三系统（DEV→QAS→PRD，同一传输域）的 /usr/sap/trans 不是共享目录，QAS/PRD 也没有可直接用的 OS 通道，只能经 RFC（ABAP 远程安装并运行）操作文件系统。口述收到一个已释放的传输请求（新事务码 + 对应报表程序，请求内含 1 任务 CORR、2 对象、0 表键），要求一路导到 PRD。先做变更前后表行数快照，导完逐表核对：E070/E07T/E071/E071K、TADIR、TSTC/TSTCT、TRDIR、REPOSRC。
+
+【做法】
+1. DEV 取请求文件：K<号>.DEV（cofile，几百字节）与 R<号>.DEV（数据，几十 KB），记录字节数与 md5。
+2. 桥接到下一系统：把二进制转成大写十六进制文本，经 RFC 写的 ABAP 程序（OPEN DATASET ... IN BINARY MODE，X = H 转二进制）分块落盘到对方 data 目录，回读十六进制比对 md5，两系统一致才算写入成功。
+3. QAS：在 QAS 上 addtobuffer + SETTRANSFERRED（因文件是手工落地，SETTRANSFERRED 把状态标成已传输），再用 TMS_MGR_IMPORT_TR_REQUEST 先试装（IV_TEST_IMPORT='X'）看到 TP 0000，再真装（留空），看 R3trans finished (0000)。
+4. QAS→PRD 同法再做一遍；PRD 侧 SETTRANSFERRED 用 TRINT_TP_INTERFACE，维护缓冲用 TMS_TP_MAINTAIN_BUFFER（ADDTOBUFFER）。
+5. 终验：三系统 E071/E071K 条数与任务释放状态逐行比对；对象级核对；PRD 用 READ REPORT 读回程序源码（行数/字符数）证明活动源码已生效；前后快照只允许出现恰好预期的增量。
+
+【教训】
+- 试装 TP 0000 不代表缓冲里有这个请求：PRD 上试装 0000 后首次真装仍报 TP 0152「缓冲里找不到该请求」，必须先 ADDTOBUFFER 再真装；ADDTOBUFFER 的 WARN 0116（CLIENT ignored）是无害提示。QAS 上因为先前 addtobuffer 过才一次通过。
+- 传输日志文件名会随日期递进（ALOG<nnnn>.QAS/.PRD），当天别猜号码，直接列 /usr/sap/trans/log 目录找最新；另外某系统的「取日志」函数返回的文件名可能其实是对端系统名，以本机实际目录为准。数据文件导入后的 DEVA 日志不一定留在 log 目录，不能据此判失败。
+- RFC 跑的 ABAP 小程序有语法子集限制：SELECT COUNT(*) 带 WHERE 会被拒（Use of Open SQL additions），改用 READ REPORT ... INTO 内表逐行统计长度；绝对不能用 REPOSRC 直查代替。
+- 请求里没带的旧对象不要顺手处理：DEV 里可能存在同族旧事务码的 TADIR 条目但从未随请求走出 DEV，QAS/PRD 查无此码属正常。
+- 传输请求不涉及权限表/用户，不需要清缓冲；但涉及新事务码时，业务/测试人员要重新登录或换事务才能看到。
+
+【复用建议】非共享传输目录的三系统导入固定流程：DEV 取 K/R+md5 → 十六进制经 RFC 写对端并回读校验 → addtobuffer + SETTRANSFERRED → 试装 P 看 TP 0000 → 真装 I 看 TP 0000 与本机日志 I 0000 → 逐表/逐对象终验 + 前后快照比对。任何一步出现 0152 先想到缓冲，不要重复真装。

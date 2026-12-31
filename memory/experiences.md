@@ -2058,3 +2058,25 @@ SELECT COUNT(*) FROM SYS.STATEMENT_HINTS WHERE IS_ENABLED='TRUE' AND (HINT_STRIN
 - 多客户会话共处一个 SAP GUI 进程时，任何重启/杀进程操作都要先查会话列表。
 
 【复用建议】巡检批量出报告流水线：先探活会话 → 缺哪个用 sapshcut 新开 → 采图到月份目录 → 读图取数 → 模板重建 → 自动校验 → 写 worklog/索引。
+
+
+## 2026-12-31 SAP HANA HA 双机 + 应用三台「换内存窗口」全部关机：先挂维护模式 → 停应用 → 停 HANA（先备后主）→ 逐台 poweroff
+
+【背景】客户新 PRD 环境（S/4HANA 应用三台 + HANA 主备双机，Pacemaker/SAPHANA 集群 + 浮动 VIP，HANA 实例与租户各一）进入硬件换内存窗口，要求「HA 挂起并全部关机」。范围只限该套新 PRD（双机 + 三台应用），同网段其它租户/系统一律不动。
+
+【做法】
+1. 先只读基线：集群主备角色与 VIP 归属、HANA 进程全绿、各应用实例与进程、端口；顺带发现一台应用节点的 PAS 实例其实自更早一次主机重启起就是 GRAY/Stopped（只有 sapstartsrv 在），确认后不「补停」，随主机一起关并在交付里写明恢复时要一并拉起。
+2. 挂 HA：在主节点 `crm configure property maintenance-mode=true`（或 `crm property set maintenance-mode=true`），回读 crm_mon 确认 `*** Resource management is DISABLED ***`、资源标 `(maintenance)`。维护模式写进 CIB，重启后仍然生效。
+3. 停应用层：先停 ASCS 的 ERS/ASCS 实例（sapcontrol -nr 11 / 01 -function Stop），再停各 PAS 的 D00（-nr 00）；每次 Stop 是异步的，轮询到 GRAY/Stopped 并确认 3200/3300/8000 端口无监听。
+4. 停 HANA：先备节点后主节点，`su - <sid>adm -s /bin/bash -c 'sapcontrol -nr 00 -function Stop'`，轮询到 GRAY/Stopped、确认 hdb 进程为 0、SQL 端口无监听。此时集群维护模式仍开，不要关。
+5. 关机：HANA 双机 `sync; systemctl poweroff --no-block`，再关三台应用；等主机掉线（VIP 通常随主节点一起消失）。
+6. 终验：逐 IP ping 全不通 + 22 端口连接超时，记录时间戳。全程记录 SHA/时间线/每步回显，落盘证据目录。
+
+【教训】
+- 维护模式是持久化到 CIB 的，重启后不会自动解除；恢复时必须显式 `crm configure property maintenance-mode=false`，否则节点起来也不管理资源、VIP 不会飘。
+- HANA 在集群里通常是 `Autostart=0`（由集群 RA 拉起），关机后开机不会自启，恢复要走「先起 HANA/SR → 集群收敛 → 关维护模式 → VIP → 起应用」的顺序。
+- 停机前一定要逐台核对应用实例实际状态：曾有一台 PAS 其实早已 GRAY，直接「停」会误报失败或漏报，要在报告里单独提醒恢复时把它一起启动。
+- 中文 Windows 控制台打印带 `−`、emoji 的文本会 GBK 报错，输出加 `PYTHONUTF8=1` 只是显示问题，不影响执行。
+- 关机前最后一步 `sync` 再 `poweroff --no-block`；ping 刚掉线的那一秒可能仍有回包，属正常收尾延迟，等十几秒再看。
+
+【复用建议】「HA 环境整机关机/换硬件窗口」标准顺序：只读基线（含发现已停实例）→ 挂维护模式并回读 → 停应用（ERS/ASCS → PAS）→ 停 HANA（备 → 主）→ 主机 poweroff → ping/端口终验。恢复按相反顺序并记得关维护模式；恢复前先确认 HANA 不自启的配置。文档里写清「恢复时必须做」的 3-4 条清单（关维护模式、先起 HANA、拉起早已停的实例）。
